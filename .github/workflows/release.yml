@@ -191,16 +191,27 @@ jobs:
           prerelease: false
           args: --target x86_64-apple-darwin --bundles dmg
 
-      - name: Verify macOS localized bundle contents (both architectures)
+      - name: Verify macOS localized bundle contents inside built DMGs
         run: |
-          for TARGET in aarch64-apple-darwin x86_64-apple-darwin; do
-            APP_DIR="src-tauri/target/${TARGET}/release/bundle/macos/VisionHealth.app"
+          for ARCH in aarch64 x64; do
+            if [ "${ARCH}" = "aarch64" ]; then
+              TARGET="aarch64-apple-darwin"
+            else
+              TARGET="x86_64-apple-darwin"
+            fi
+            DMG_PATH=$(ls src-tauri/target/${TARGET}/release/bundle/dmg/*_${ARCH}.dmg | head -n 1)
+            test -f "${DMG_PATH}"
+            MOUNT_DIR="/tmp/vh-verify-${ARCH}"
+            mkdir -p "${MOUNT_DIR}"
+            hdiutil attach "${DMG_PATH}" -mountpoint "${MOUNT_DIR}" -nobrowse -readonly
+            APP_DIR="${MOUNT_DIR}/VisionHealth.app"
             test -f "${APP_DIR}/Contents/Info.plist"
             grep -q "LSHasLocalizedDisplayName" "${APP_DIR}/Contents/Info.plist"
             test -f "${APP_DIR}/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
             test -f "${APP_DIR}/Contents/Resources/zh-Hant.lproj/InfoPlist.strings"
             test -f "${APP_DIR}/Contents/Resources/en.lproj/InfoPlist.strings"
             grep -q "舒目" "${APP_DIR}/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
+            hdiutil detach "${MOUNT_DIR}" -force
           done
 
   publish-release:
