@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "VisionHealth",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "com.visionhealth.desktop",
   "build": {
     "beforeDevCommand": "pnpm run dev",
@@ -31,7 +31,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": "all",
     "category": "HealthcareAndFitness",
     "publisher": "VisionHealth",
     "copyright": "Copyright (c) 2026 VisionHealth Contributors",
@@ -43,14 +43,25 @@
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
+      "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "macOS": {
+      "minimumSystemVersion": "10.15",
+      "infoPlist": "macos/Info.plist",
+      "files": {
+        "Resources/zh-Hans.lproj/InfoPlist.strings": "macos/lproj/zh-Hans.lproj/InfoPlist.strings",
+        "Resources/zh-Hant.lproj/InfoPlist.strings": "macos/lproj/zh-Hant.lproj/InfoPlist.strings",
+        "Resources/en.lproj/InfoPlist.strings": "macos/lproj/en.lproj/InfoPlist.strings"
+      }
+    },
     "windows": {
       "nsis": {
-        "languages": ["SimpChinese", "English"],
+        "languages": ["SimpChinese", "TradChinese", "English"],
         "displayLanguageSelector": false,
         "installMode": "currentUser",
-        "installerIcon": "icons/icon.ico"
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "./windows/hooks.nsh"
       }
     }
   }

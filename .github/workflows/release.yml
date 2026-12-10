@@ -10,9 +10,99 @@ permissions:
   contents: write
 
 jobs:
-  release-windows:
-    name: Build & Publish Windows NSIS Release
-    runs-on: windows-latest
+  create-release:
+    name: Create Draft Release
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.release.outputs.release_id }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create or reuse draft GitHub Release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
+
+          node -e '
+            const fs = require("fs");
+            const v = process.argv[1];
+            const body = [
+              `## 舒目 VisionHealth v${v}`,
+              "",
+              "面向久坐屏幕办公人群的工位视觉缓解与温和定时护眼提醒工具（中文系统安装后自动显示为「**舒目**」，其他语言系统显示为「**VisionHealth**」）。",
+              "",
+              "### 下载与安装",
+              "",
+              "| 平台 | 芯片架构 | 安装包 | 说明 |",
+              "| --- | --- | --- | --- |",
+              `| **Windows 10 / 11** | x64 | \`VisionHealth_${v}_x64-setup.exe\` | 当前用户安装包（免管理员权限），中文系统自动创建「舒目」快捷方式 |`,
+              `| **macOS 10.15+** | Apple Silicon（M1 / M2 / M3 / M4） | \`VisionHealth_${v}_aarch64.dmg\` | 拖入 Applications 即可，中文系统访达与启动台自动显示「舒目」 |`,
+              `| **macOS 10.15+** | Intel（x64） | \`VisionHealth_${v}_x64.dmg\` | 拖入 Applications 即可，中文系统访达与启动台自动显示「舒目」 |`,
+              "",
+              "### macOS 首次打开提示说明（未进行 Apple 公证）",
+              "",
+              "由于个人开源项目暂未购买 Apple 开发者证书，macOS 首次启动时 Gatekeeper 可能会提示「无法验证开发者」或「应用已损坏」。将应用拖入 **应用程序（Applications）** 后，在「终端」执行以下一次性放行命令即可正常使用：",
+              "",
+              "```bash",
+              "xattr -cr /Applications/VisionHealth.app",
+              "```",
+              "",
+              "完整更新日志请参见 [CHANGELOG.md](https://github.com/andpan/VisionHealth/blob/master/CHANGELOG.md)。",
+            ].join("\n");
+            fs.writeFileSync("release_body.md", body + "\n", "utf8");
+          ' "${VERSION}"
+
+          EXISTING_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n 1 || true)
+          if [ -n "${EXISTING_ID}" ]; then
+            echo "Reusing existing release id=${EXISTING_ID} for ${TAG}"
+            gh release edit "${TAG}" --title "舒目 VisionHealth v${VERSION}" --notes-file release_body.md --draft
+            RELEASE_ID="${EXISTING_ID}"
+          else
+            gh release create "${TAG}" \
+              --title "舒目 VisionHealth v${VERSION}" \
+              --notes-file release_body.md \
+              --draft
+            RELEASE_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n 1)
+          fi
+
+          if [ -z "${RELEASE_ID}" ]; then
+            echo "Failed to resolve release_id for ${TAG}"
+            exit 1
+          fi
+          echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
+
+  build-and-upload:
+    name: Build & Upload (${{ matrix.label }})
+    needs: create-release
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64 (NSIS)
+            platform: windows-x64
+            os: windows-latest
+            rust_target: ''
+            tauri_args: '--bundles nsis'
+          - label: macOS Apple Silicon (DMG)
+            platform: macos-aarch64
+            os: macos-latest
+            rust_target: aarch64-apple-darwin
+            tauri_args: '--target aarch64-apple-darwin --bundles dmg'
+          - label: macOS Intel x64 (DMG)
+            platform: macos-x64
+            os: macos-latest
+            rust_target: x86_64-apple-darwin
+            tauri_args: '--target x86_64-apple-darwin --bundles dmg'
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -30,11 +120,14 @@ jobs:
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - name: Cache Cargo dependencies
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          key: release-${{ matrix.platform }}
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -45,22 +138,34 @@ jobs:
           pnpm run build
           pnpm run rust:test
 
-      - name: Build Windows NSIS installer and publish GitHub Release
+      - name: Build installer and upload to draft GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v__VERSION__
-          releaseName: 'VisionHealth v__VERSION__'
-          releaseBody: |
-            ## 舒目 VisionHealth v__VERSION__
-
-            面向久坐屏幕办公人群的工位视觉缓解与温和定时护眼提醒工具。
-
-            ### 下载与安装（Windows x64）
-            - 下载下方 `VisionHealth___VERSION___x64-setup.exe`（简体中文当前用户安装包，免管理员权限），双击安装即可使用。
-
-            完整更新日志请参见 [CHANGELOG.md](https://github.com/andpan/VisionHealth/blob/master/CHANGELOG.md)。
-          releaseDraft: false
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          releaseDraft: true
           prerelease: false
-          args: --bundles nsis
+          args: ${{ matrix.tauri_args }}
+
+      - name: Verify macOS localized bundle contents
+        if: runner.os == 'macOS'
+        run: |
+          APP_DIR="src-tauri/target/${{ matrix.rust_target }}/release/bundle/macos/VisionHealth.app"
+          test -f "${APP_DIR}/Contents/Info.plist"
+          grep -q "LSHasLocalizedDisplayName" "${APP_DIR}/Contents/Info.plist"
+          test -f "${APP_DIR}/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
+          test -f "${APP_DIR}/Contents/Resources/zh-Hant.lproj/InfoPlist.strings"
+          test -f "${APP_DIR}/Contents/Resources/en.lproj/InfoPlist.strings"
+          grep -q "舒目" "${APP_DIR}/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [create-release, build-and-upload]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish release after all platform installers succeed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release edit "${{ needs.create-release.outputs.tag_name }}" --draft=false

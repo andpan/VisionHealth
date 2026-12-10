@@ -1,6 +1,6 @@
 [package]
 name = "vision-health"
-version = "0.1.0"
+version = "0.2.0"
 description = "舒目 VisionHealth — 工位视觉缓解与护眼提醒桌面端"
 authors = ["VisionHealth Contributors"]
 license = "MIT"

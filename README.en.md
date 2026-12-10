@@ -11,12 +11,12 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-0.1.0-1F5C4E?style=flat-square" alt="Version 0.1.0" />
+    <img src="https://img.shields.io/badge/version-0.2.0-1F5C4E?style=flat-square" alt="Version 0.2.0" />
     <img src="https://img.shields.io/badge/license-MIT-2E7D6B?style=flat-square" alt="License MIT" />
     <img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=1F2E28" alt="React 19" />
     <img src="https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript 5" />
-    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Web-4E6159?style=flat-square" alt="Platform Windows | Web" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Web-4E6159?style=flat-square" alt="Platform Windows | macOS | Web" />
   </p>
 </div>
 
@@ -40,7 +40,7 @@ Most eye-care tools fall into two frustrating extremes: either a passive notific
 - **Six Visual Exercises with Unified Center-Dot Lifecycle**: Every module anchors precisely at `(50vw, 50vh)` with smooth morphing transitions (configurable 1–10 s, default 5 s) and static SVG + GPU `translate3d` targets for silky 2K/4K rendering.
 - **Multi-Plan Orchestration (`PlanStudio`)**: Ships with 3 science-grounded default plans (`Micro Break` / `Office Relax` / `Full Recovery`). Create, duplicate, rename, set custom minute/hour intervals, repeat exercises, reorder via pointer drag-and-drop, and tune individual step durations.
 - **Immersive Fullscreen Training Stage**: Auto-hiding translucent HUD (fades after 2.5 s of cursor inactivity), smooth cinema-dimming veil when transitioning to closed-eye rest, and instant pause/skip/`ESC` exit.
-- **Native Desktop Integration (Tauri 2)**: System tray resident mode, close-to-tray, autostart on login, single-instance protection, standalone floating reminder window, global keyboard/mouse idle auto-reset (Win32 `GetLastInputInfo`), and fullscreen/presentation auto-DND (Win32 `SHQueryUserNotificationState`).
+- **Native Desktop Integration (Tauri 2)**: System tray / macOS menu bar template icon, close-to-tray, Dock reopen support, autostart on login, single-instance protection, standalone floating reminder window, global keyboard/mouse idle auto-reset (Win32 `GetLastInputInfo` & macOS CoreGraphics), and fullscreen/presentation auto-DND (Win32 `SHQueryUserNotificationState` & macOS CoreGraphics).
 - **Local Effectiveness Tracking**: Optional 1-second post-session feedback (`Helpful / Neutral / None / Skip`) builds daily totals and per-exercise effectiveness rankings to show which exercises actually relieve your eye fatigue.
 - **Dual-Mode Architecture**: A single `PlatformAdapter` seamlessly runs both as a zero-install Web SPA and as a native Tauri 2 desktop app with 100% shared UI and exercise modules.
 
@@ -75,16 +75,26 @@ Most eye-care tools fall into two frustrating extremes: either a passive notific
 | Platform | Runtime | Native Notifications | Tray & Autostart | Floating Reminder Window | Idle Auto-Reset & Fullscreen DND |
 | --- | --- | :---: | :---: | :---: | :---: |
 | **Windows 10 / 11 (x64)** | Tauri 2 Desktop (NSIS Installer) | ✅ | ✅ | ✅ | ✅ (Win32 API) |
+| **macOS 10.15+ (Apple Silicon / Intel)** | Tauri 2 Desktop (DMG Installer) | ✅ | ✅ (Template Icon + Dock Reopen) | ✅ | ✅ (CoreGraphics API) |
 | **Modern Browsers** | Web SPA | ✅ | Graceful fallback | In-page modal | Manual DND |
-| **macOS / Linux** | Tauri 2 Source Build | ✅ | ✅ (local build) | ✅ | Contributions welcome |
+| **Linux** | Tauri 2 Source Build | ✅ | ✅ (local build) | ✅ | Contributions welcome |
 
 ---
 
 ## Quick Start
 
-### Option 1: Download Desktop Installer (Windows)
+### Option 1: Download Desktop Installer (Windows / macOS)
 
-Download the latest `VisionHealth_x.y.z_x64-setup.exe` (per-user NSIS installer, no administrator privileges required) from [GitHub Releases](https://github.com/andpan/VisionHealth/releases).
+Download the latest installer from [GitHub Releases](https://github.com/andpan/VisionHealth/releases) (displays as **舒目** on Chinese OS locales and **VisionHealth** on all other locales):
+
+- **Windows 10 / 11 (x64)**: `VisionHealth_x.y.z_x64-setup.exe` (per-user NSIS installer, no administrator privileges required).
+- **macOS Apple Silicon (M1–M4)**: `VisionHealth_x.y.z_aarch64.dmg` — drag into `Applications`.
+- **macOS Intel (x64)**: `VisionHealth_x.y.z_x64.dmg` — drag into `Applications`.
+
+> **macOS First-Launch Note (Unsigned Open-Source Build)**: Because this community open-source build is not notarized with a paid Apple Developer certificate, macOS Gatekeeper may warn on first launch. After dragging the app into `Applications`, run once in Terminal:
+> ```bash
+> xattr -cr /Applications/VisionHealth.app
+> ```
 
 ### Option 2: Run & Build from Source
 
@@ -113,7 +123,7 @@ pnpm run tauri:dev
 # Build production Web assets (dist/)
 pnpm run build
 
-# Build Windows NSIS installer
+# Build desktop installer (Windows NSIS / macOS DMG)
 pnpm run tauri:build
 
 # Run full verification suite (TypeScript + rustfmt + clippy + cargo test)

@@ -478,9 +478,9 @@ export interface PlatformAdapter {
 | **2. 独立无边框透明悬浮提醒窗** | `supportsStandaloneReminder: false`（自动回退页内 `ReminderModal`） | 预建并保活 `label: "reminder"` 独立 WebView 窗口（外框 `628×494` 含透明阴影留白，卡片实体约 `564×426`、`decorations: false`、`transparent: true`、`shadow: false`、`always_on_top: true`、`skip_taskbar: true`、`index.html?window=reminder`）；通过 `pending_reminder_payload` + `reminder://payload` 同步状态，关闭请求拦截为 `hide()` 保持秒开；**后台到点与推迟/跳过全程不唤醒 `1280×800` 主窗口** |
 | **3. 温和窗口提醒与原生真全屏** | `document.title` 闪烁 + 浏览器 Fullscreen API | `set_window_attention`（`UserAttentionType::Informational` + 标题前缀）、`show_main_for_training`（隐藏浮窗后直接唤起主窗口并进入无边框真全屏）、`set_window_fullscreen` |
 | **4. 开机自动启动** | `supportsAutoStart: false`（设置项灰态提示） | `tauri-plugin-autostart`（Windows 注册表当前用户自启项 / macOS LaunchAgent） |
-| **5. 系统托盘常驻与关闭拦截** | 依赖浏览器标签页开启 | `src-tauri/src/tray.rs`：`TrayIconBuilder`（ID `main-tray`，定制舒目眼形托盘图标），左键单击/双击唤起主窗口，右键菜单支持状态展示/显示主窗口/立即开始护眼/推迟 5 分钟/动态暂停恢复/彻底退出；`on_window_event` 拦截主窗关闭隐藏至托盘（退出时经 `is_quitting` 放行并确保 `reminder` 窗不阻塞退出） |
-| **6. 全局键鼠离席空闲重置** | `supportsIdleDetection: false` | `src-tauri/src/system_state.rs`：Win32 `GetLastInputInfo` + `GetTickCount`（`wrapping_sub` 防 49.7 天 `u32` 溢出与负偏移防护），前端每 5 s 轮询 `get_system_idle_seconds`，离席达阈值暂挂、回座（`< 3 s`）自动重置并轻提示 |
-| **7. 全屏/会议/演示智能勿扰** | 仅支持手动一键勿扰 | `src-tauri/src/system_state.rs`：Win32 `SHQueryUserNotificationState` 将 `QUNS_BUSY` / `QUNS_RUNNING_D3D_FULL_SCREEN` / `QUNS_PRESENTATION_MODE` 映射为 `isBusy: true` 与可读中文 `reason`，前端到点调用 `get_dnd_status` 命中即静音延后 5 分钟 |
+| **5. 系统托盘常驻与关闭拦截** | 依赖浏览器标签页开启 | `src-tauri/src/tray.rs`：`TrayIconBuilder`（ID `main-tray`），Windows 端使用品牌彩色图标（左键单击/双击唤起主窗口，右键弹菜单），macOS 端使用透明单色模板图标（`tray-icon-macos.png` + `icon_as_template(true)`）并支持左键单击弹菜单；`on_window_event` 拦截主窗关闭隐藏至托盘，macOS 监听 `RunEvent::Reopen` 支持点击 Dock 图标唤回主窗口 |
+| **6. 全局键鼠离席空闲重置** | `supportsIdleDetection: false` | `src-tauri/src/system_state.rs`：Windows 使用 Win32 `GetLastInputInfo` + `GetTickCount`（`wrapping_sub` 防 49.7 天 `u32` 溢出），macOS 使用 CoreGraphics `CGEventSourceSecondsSinceLastEventType`（免额外隐私权限）；前端每 5 s 轮询 `get_system_idle_seconds`，离席达阈值暂挂、回座（`< 3 s`）自动重置并轻提示 |
+| **7. 全屏/会议/演示智能勿扰** | 仅支持手动一键勿扰 | `src-tauri/src/system_state.rs`：Windows 使用 Win32 `SHQueryUserNotificationState`；macOS 使用 CoreGraphics `CGSessionCopyCurrentDictionary`（锁屏态）+ `CGDisplayIsCaptured`（独占全屏）+ `CGWindowListCopyWindowInfo`（免屏幕录制权限识别覆盖整屏的全屏/演示窗口）；前端到点调用 `get_dnd_status` 命中即静音延后 5 分钟 |
 
 #### Tauri 2 IPC（进程间通信，Inter-Process Communication）契约与权限清单
 
@@ -493,21 +493,27 @@ export interface PlatformAdapter {
   - `reminder://action`（Rust → `main`）：回传 `ReminderWindowAction`（`start` / `snooze` / `skip` / `dismiss`）。
 - **能力权限白名单**（`src-tauri/capabilities/default.json`）：覆盖 `main` 与 `reminder` 双窗口，按最小权限授予 `core:default`、`core:event:default`、`core:window:allow-start-dragging`、`core:window:allow-hide`、`core:window:allow-set-focus`、`notification:default`、`autostart:default`。
 
-### 7.5 本地开发、测试与 Windows NSIS 安装包构建指南
+### 7.5 本地开发、测试与双平台（Windows / macOS）安装包构建指南
 
-前置要求：Node.js `>= 20.0.0`、`pnpm >= 9.0.0`、Rust Stable 工具链（Windows 桌面端打包另需 Edge WebView2 Runtime 与 Visual Studio C++ Build Tools）。
+前置要求：Node.js `>= 20.0.0`、`pnpm >= 9.0.0`、Rust Stable 工具链（Windows 桌面端打包另需 Edge WebView2 Runtime 与 Visual Studio C++ Build Tools；macOS 打包需 Xcode Command Line Tools 或通过 GitHub Actions `macos-latest` 自动构建）。
+
+**应用名称多语言本地化策略**：
+- **macOS**：通过 `src-tauri/macos/Info.plist`（`LSHasLocalizedDisplayName = true`）与 `Resources/{zh-Hans,zh-Hant,en}.lproj/InfoPlist.strings`，简体/繁体中文系统下访达、启动台、程序坞与菜单栏自动显示「**舒目**」，其他语言显示「**VisionHealth**」。
+- **Windows**：通过 NSIS 钩子 `src-tauri/windows/hooks.nsh`，简体/繁体中文系统安装后开始菜单快捷方式、桌面快捷方式及「已安装的应用」显示名自动本地化为「**舒目**」（卸载时同步清理），其他语言保持「**VisionHealth**」。
 
 | 场景 | 执行命令 | 说明与产物 |
 | --- | --- | --- |
 | **前端类型检查与构建** | `pnpm run typecheck` / `pnpm run build` | 验证 TypeScript 零错误并输出 `dist/` |
-| **Rust 格式 / Clippy / 单测** | `pnpm run rust:fmt:check` / `pnpm run rust:clippy` / `pnpm run rust:test` | 覆盖 49.7 天溢出、QUNS 状态映射、Win32 实测、camelCase 序列化、独立浮窗关闭/载荷策略与托盘标签（15 项单测） |
+| **Rust 格式 / Clippy / 单测** | `pnpm run rust:fmt:check` / `pnpm run rust:clippy` / `pnpm run rust:test` | 覆盖 49.7 天溢出、QUNS 映射、macOS 全屏边界/空闲清理、原生实测、camelCase 序列化、独立浮窗关闭/载荷策略与托盘标签 |
 | **一键全量质量检查** | `pnpm run check` | 串行执行前端类型检查与 Rust 格式/Clippy/单测 |
 | **桌面端联调启动** | `pnpm run tauri:dev` | 自动拉起 Vite `5173` 并启动 Tauri 桌面窗口 |
-| **构建 Windows NSIS 安装包** | `pnpm tauri build --bundles nsis` | 启用 Release LTO + `opt-level = "s"` + `strip`，生成简体中文当前用户安装包（免管理员权限） |
+| **构建 Windows NSIS 安装包** | `pnpm tauri build --bundles nsis` | 启用 Release LTO + `opt-level = "s"` + `strip`，生成当前用户安装包（免管理员权限） |
+| **构建 macOS DMG 安装包** | `pnpm tauri build --target aarch64-apple-darwin --bundles dmg`（或 `x86_64-apple-darwin`） | 生成 Apple Silicon 或 Intel `.dmg` 安装包（亦由 `.github/workflows/release.yml` 自动产出） |
 
-**默认发布产物路径（v0.1.0，Windows x64）**：
-- **NSIS 安装包**：`src-tauri/target/release/bundle/nsis/VisionHealth_0.1.0_x64-setup.exe`
-- **独立可执行文件**：`src-tauri/target/release/vision-health.exe`（含舒目专属品牌图标、单实例保护与完整桌面原生能力）
+**默认发布产物（v0.2.0）**：
+- **Windows x64 NSIS 安装包**：`VisionHealth_0.2.0_x64-setup.exe`
+- **macOS Apple Silicon DMG 安装包**：`VisionHealth_0.2.0_aarch64.dmg`
+- **macOS Intel x64 DMG 安装包**：`VisionHealth_0.2.0_x64.dmg`
 
 ---
 

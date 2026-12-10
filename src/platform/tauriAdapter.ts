@@ -150,7 +150,7 @@ export class TauriPlatformAdapter implements PlatformAdapter {
       if (info && typeof info.os === 'string') {
         return {
           os: info.os,
-          appVersion: typeof info.appVersion === 'string' ? info.appVersion : '0.1.0',
+          appVersion: typeof info.appVersion === 'string' ? info.appVersion : '0.2.0',
           isTauri: Boolean(info.isTauri),
         };
       }
@@ -159,7 +159,7 @@ export class TauriPlatformAdapter implements PlatformAdapter {
     }
     return {
       os: 'desktop',
-      appVersion: '0.1.0',
+      appVersion: '0.2.0',
       isTauri: true,
     };
   }

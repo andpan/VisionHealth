@@ -323,7 +323,7 @@ fn get_platform_info(app: AppHandle) -> PlatformInfo {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_and_focus_main_window(app);
         }))
@@ -378,8 +378,23 @@ pub fn run() {
             show_main_for_training,
             get_platform_info,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running VisionHealth desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building VisionHealth desktop application");
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } = event
+        {
+            if !has_visible_windows {
+                show_and_focus_main_window(app_handle);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (app_handle, event);
+    });
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 {
   "name": "vision-health",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "舒目 VisionHealth — 面向久坐屏幕办公人群的工位视觉缓解与温和护眼提醒工具（Web & Tauri 2 桌面端）",
   "license": "MIT",
   "author": "VisionHealth Contributors",

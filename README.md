@@ -11,12 +11,12 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-0.1.0-1F5C4E?style=flat-square" alt="Version 0.1.0" />
+    <img src="https://img.shields.io/badge/version-0.2.0-1F5C4E?style=flat-square" alt="Version 0.2.0" />
     <img src="https://img.shields.io/badge/license-MIT-2E7D6B?style=flat-square" alt="License MIT" />
     <img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=1F2E28" alt="React 19" />
     <img src="https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript 5" />
-    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Web-4E6159?style=flat-square" alt="Platform Windows | Web" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Web-4E6159?style=flat-square" alt="Platform Windows | macOS | Web" />
   </p>
 </div>
 
@@ -89,16 +89,26 @@
 | 平台 | 运行形态 | 原生通知 | 系统托盘 / 开机自启 | 独立悬浮提醒窗 | 离席自动重置 / 全屏自动勿扰 |
 | --- | --- | :---: | :---: | :---: | :---: |
 | **Windows 10 / 11 (x64)** | Tauri 2 桌面端（NSIS 安装包） | ✅ | ✅ | ✅ | ✅（Win32 原生 API） |
+| **macOS 10.15+ (Apple Silicon / Intel)** | Tauri 2 桌面端（DMG 安装包） | ✅ | ✅（模板图标 + Dock 唤回） | ✅ | ✅（CoreGraphics 免权限检测） |
 | **全平台浏览器** | Web SPA（单页应用） | ✅ | 降级 | 页内温和弹窗 | 支持手动勿扰 |
-| **macOS / Linux** | Tauri 2 源码编译 | ✅ | ✅（需本地打包） | ✅ | 欢迎 PR 补齐原生检测 |
+| **Linux** | Tauri 2 源码编译 | ✅ | ✅（需本地打包） | ✅ | 欢迎 PR 补齐原生检测 |
 
 ---
 
 ## 快速开始
 
-### 方式一：直接下载桌面端（Windows）
+### 方式一：直接下载桌面端（Windows / macOS）
 
-前往 [GitHub Releases](https://github.com/andpan/VisionHealth/releases) 下载最新的 `VisionHealth_x.y.z_x64-setup.exe`（简体中文当前用户安装包，免管理员权限），安装即用。
+前往 [GitHub Releases](https://github.com/andpan/VisionHealth/releases) 下载对应平台安装包（中文系统安装后自动显示为「**舒目**」，其他语言系统显示为「**VisionHealth**」）：
+
+- **Windows 10 / 11 (x64)**：下载 `VisionHealth_x.y.z_x64-setup.exe`（当前用户安装包，免管理员权限），双击安装即用。
+- **macOS Apple Silicon（M1 / M2 / M3 / M4）**：下载 `VisionHealth_x.y.z_aarch64.dmg`，拖入「应用程序（Applications）」即可。
+- **macOS Intel (x64)**：下载 `VisionHealth_x.y.z_x64.dmg`，拖入「应用程序（Applications）」即可。
+
+> **macOS 首次启动提示**：由于个人开源项目暂未进行 Apple 付费公证，首次启动若提示「无法验证开发者」或「已损坏」，请在拖入「应用程序」后于终端执行一次放行命令：
+> ```bash
+> xattr -cr /Applications/VisionHealth.app
+> ```
 
 ### 方式二：从源码运行与构建
 
@@ -131,7 +141,7 @@ pnpm run tauri:dev
 # 构建 Web 静态产物（输出至 dist/）
 pnpm run build
 
-# 构建桌面端发布安装包（Windows NSIS）
+# 构建桌面端发布安装包（Windows NSIS / macOS DMG）
 pnpm run tauri:build
 
 # 一键运行全量质量检查（TS 类型检查 + Rust 格式/Clippy/单元测试）
@@ -164,8 +174,8 @@ VisionHealth/
     ├── icons/
     └── src/
         ├── lib.rs              # 窗口生命周期、独立悬浮提醒窗与 13 个 IPC Commands
-        ├── system_state.rs     # Win32 空闲时间与全屏/演示勿扰状态查询
-        └── tray.rs             # 系统托盘与动态右键菜单
+        ├── system_state.rs     # Windows Win32 与 macOS CoreGraphics 空闲/全屏勿扰原生状态查询
+        └── tray.rs             # 系统托盘 / macOS 菜单栏模板图标与动态菜单
 ```
 
 更详细的产品设计、视觉 Token、状态流转与 IPC 契约请阅读 [产品与架构设计文档 (doc/design.md)](./doc/design.md)。

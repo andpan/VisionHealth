@@ -1,10 +1,12 @@
 use std::sync::atomic::Ordering;
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_os = "macos"))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    tray::TrayIconBuilder,
     App, AppHandle, Emitter, Manager, Wry,
 };
 
@@ -105,6 +107,12 @@ pub fn init_tray(app: &App) -> tauri::Result<TrayHandles> {
         ],
     )?;
 
+    #[cfg(target_os = "macos")]
+    let tray_icon = Image::from_bytes(include_bytes!("../icons/tray-icon-macos.png"))
+        .ok()
+        .or_else(|| app.default_window_icon().cloned());
+
+    #[cfg(not(target_os = "macos"))]
     let tray_icon = Image::from_bytes(include_bytes!("../icons/tray-icon.png"))
         .ok()
         .or_else(|| app.default_window_icon().cloned());
@@ -112,7 +120,7 @@ pub fn init_tray(app: &App) -> tauri::Result<TrayHandles> {
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip("舒目 VisionHealth")
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_ID_SHOW => {
                 show_and_focus_main_window(app);
@@ -140,8 +148,11 @@ pub fn init_tray(app: &App) -> tauri::Result<TrayHandles> {
                 app.exit(0);
             }
             _ => {}
-        })
-        .on_tray_icon_event(|tray, event| match event {
+        });
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.on_tray_icon_event(|tray, event| match event {
             TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -157,9 +168,14 @@ pub fn init_tray(app: &App) -> tauri::Result<TrayHandles> {
             }
             _ => {}
         });
+    }
 
     if let Some(icon) = tray_icon {
         builder = builder.icon(icon);
+        #[cfg(target_os = "macos")]
+        {
+            builder = builder.icon_as_template(true);
+        }
     }
 
     builder.build(app)?;
