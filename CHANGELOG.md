@@ -9,7 +9,7 @@
 - **完整 macOS 桌面端支持（Apple Silicon + Intel 双架构 `.dmg` 安装包）**：
   - **原生离席空闲自动重置**：接入 CoreGraphics `CGEventSourceSecondsSinceLastEventType`，零额外隐私权限精准读取全局键鼠空闲时长。
   - **原生全屏 / 演示 / 锁屏智能勿扰**：通过 `CGSessionCopyCurrentDictionary`、`CGDisplayIsCaptured` 与 `CGWindowListCopyWindowInfo`（免屏幕录制权限）自动识别锁屏、独占全屏游戏/演示与原生全屏应用窗口，到点自动静音延后。
-  - **原生菜单栏模板图标与交互**：新增透明镂空单色模板图标（`tray-icon-macos.png`，开启 `icon_as_template(true)` 自动适配深浅色状态栏），并适配 macOS 左键单击弹出菜单习惯。
+  - **原生菜单栏模板图标与交互**：新增透明镂空单色模板图标（`tray-icon-macos.png`，启用 `icon_templated` 自动适配深浅色状态栏），并适配 macOS 左键单击弹出菜单习惯。
   - **Dock 图标唤回主窗口**：监听 `RunEvent::Reopen`，关闭主窗隐藏至菜单栏后点击 Dock 图标可一键唤回。
   - **双平台 GitHub Actions CI & Release 流水线**：新增 `macos-latest` 自动格式/Clippy/单测/Intel 交叉编译验证，以及 Windows x64 + macOS Apple Silicon (`aarch64`) + macOS Intel (`x64`) 三路并行打包与原子化正式发布。
 - **应用安装显示名多语言本地化**：

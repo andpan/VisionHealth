@@ -171,10 +171,13 @@ pub fn init_tray(app: &App) -> tauri::Result<TrayHandles> {
     }
 
     if let Some(icon) = tray_icon {
-        builder = builder.icon(icon);
         #[cfg(target_os = "macos")]
         {
-            builder = builder.icon_as_template(true);
+            builder = builder.icon_templated(icon);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            builder = builder.icon(icon);
         }
     }
 
