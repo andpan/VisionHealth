@@ -1,13 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
   Check,
   Copy,
   GripVertical,
   Minus,
   Play,
   Plus,
+  RotateCcw,
   Trash2,
   X,
 } from 'lucide-react';
@@ -19,7 +18,12 @@ import {
   getExerciseMeta,
   getPlanTotalDurationSec,
 } from '../store/storage';
-import type { ExerciseId, IntervalUnit, VisionPlan } from '../types/vision';
+import type {
+  ExerciseId,
+  IntervalUnit,
+  TrainingLaunchOrigin,
+  VisionPlan,
+} from '../types/vision';
 import { formatIntervalText } from './TimerDashboard';
 
 export interface PlanStudioProps {
@@ -32,8 +36,12 @@ export interface PlanStudioProps {
   onDuplicatePlan: (plan: VisionPlan) => void;
   onDeletePlan: (planId: string) => void;
   onUpdatePlan: (plan: VisionPlan) => void;
-  onStartPlan: (plan: VisionPlan) => void;
-  onStartSingleExercise: (exerciseId: ExerciseId) => void;
+  onResetPresets?: () => void;
+  onStartPlan: (plan: VisionPlan, launchOrigin?: TrainingLaunchOrigin) => void;
+  onStartSingleExercise: (
+    exerciseId: ExerciseId,
+    launchOrigin?: TrainingLaunchOrigin,
+  ) => void;
 }
 
 const QUICK_PRESETS_MIN = [20, 45, 60] as const;
@@ -58,6 +66,7 @@ export function PlanStudio({
   onDuplicatePlan,
   onDeletePlan,
   onUpdatePlan,
+  onResetPresets,
   onStartPlan,
   onStartSingleExercise,
 }: PlanStudioProps) {
@@ -67,8 +76,29 @@ export function PlanStudio({
   const [draftInterval, setDraftInterval] = useState<string>(
     String(selectedPlan.intervalValue),
   );
-  const [draggedStepId, setDraggedStepId] = useState<string | null>(null);
-  const [dragOverStepId, setDragOverStepId] = useState<string | null>(null);
+  const [confirmResetPresets, setConfirmResetPresets] = useState<boolean>(false);
+
+  // Pointer-event drag-to-reorder state (works natively & smoothly on Windows WebView2 + Web)
+  const [draggingStepId, setDraggingStepId] = useState<string | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{
+    stepId: string;
+    position: 'before' | 'after';
+  } | null>(null);
+  const [dragOffsetY, setDragOffsetY] = useState<number>(0);
+
+  const stepsListRef = useRef<HTMLDivElement | null>(null);
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const selectedPlanRef = useRef<VisionPlan>(selectedPlan);
+  selectedPlanRef.current = selectedPlan;
+  const onUpdatePlanRef = useRef(onUpdatePlan);
+  onUpdatePlanRef.current = onUpdatePlan;
+
+  const dragSessionRef = useRef<{
+    stepId: string;
+    startY: number;
+    hasMoved: boolean;
+    dropTarget: { stepId: string; position: 'before' | 'after' } | null;
+  } | null>(null);
 
   useEffect(() => {
     setDraftInterval(String(selectedPlan.intervalValue));
@@ -132,16 +162,17 @@ export function PlanStudio({
     });
   };
 
-  const handleMoveStep = (index: number, direction: -1 | 1) => {
+  const handleMoveStepByKeyboard = useCallback((index: number, direction: -1 | 1) => {
+    const plan = selectedPlanRef.current;
     const targetIndex = index + direction;
-    if (targetIndex < 0 || targetIndex >= selectedPlan.steps.length) {
+    if (targetIndex < 0 || targetIndex >= plan.steps.length) {
       return;
     }
-    const nextSteps = [...selectedPlan.steps];
+    const nextSteps = [...plan.steps];
     const [moved] = nextSteps.splice(index, 1);
     nextSteps.splice(targetIndex, 0, moved);
-    onUpdatePlan({ ...selectedPlan, steps: nextSteps });
-  };
+    onUpdatePlanRef.current({ ...plan, steps: nextSteps });
+  }, []);
 
   const handleRemoveStep = (stepId: string) => {
     onUpdatePlan({
@@ -150,25 +181,145 @@ export function PlanStudio({
     });
   };
 
-  const handleDropStep = (targetStepId: string) => {
-    if (!draggedStepId || draggedStepId === targetStepId) {
-      setDraggedStepId(null);
-      setDragOverStepId(null);
+  const finishPointerDrag = useCallback(() => {
+    const session = dragSessionRef.current;
+    dragSessionRef.current = null;
+    setDraggingStepId(null);
+    setDropIndicator(null);
+    setDragOffsetY(0);
+    document.body.style.userSelect = '';
+    document.body.style.cursor = '';
+
+    if (!session || !session.hasMoved || !session.dropTarget) {
       return;
     }
-    const fromIdx = selectedPlan.steps.findIndex((s) => s.id === draggedStepId);
-    const toIdx = selectedPlan.steps.findIndex((s) => s.id === targetStepId);
-    if (fromIdx === -1 || toIdx === -1) {
-      setDraggedStepId(null);
-      setDragOverStepId(null);
+
+    const plan = selectedPlanRef.current;
+    const fromIdx = plan.steps.findIndex((s) => s.id === session.stepId);
+    const targetIdx = plan.steps.findIndex((s) => s.id === session.dropTarget!.stepId);
+    if (fromIdx === -1 || targetIdx === -1) {
       return;
     }
-    const nextSteps = [...selectedPlan.steps];
+
+    let insertIdx = session.dropTarget.position === 'before' ? targetIdx : targetIdx + 1;
+    if (fromIdx < insertIdx) {
+      insertIdx -= 1;
+    }
+    if (insertIdx === fromIdx) {
+      return;
+    }
+
+    const nextSteps = [...plan.steps];
     const [moved] = nextSteps.splice(fromIdx, 1);
-    nextSteps.splice(toIdx, 0, moved);
-    onUpdatePlan({ ...selectedPlan, steps: nextSteps });
-    setDraggedStepId(null);
-    setDragOverStepId(null);
+    nextSteps.splice(insertIdx, 0, moved);
+    onUpdatePlanRef.current({ ...plan, steps: nextSteps });
+  }, []);
+
+  useEffect(() => {
+    if (!draggingStepId) {
+      return;
+    }
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const session = dragSessionRef.current;
+      if (!session) {
+        return;
+      }
+
+      const dy = e.clientY - session.startY;
+      if (!session.hasMoved && Math.abs(dy) < 4) {
+        return;
+      }
+      session.hasMoved = true;
+      setDragOffsetY(dy);
+
+      // Gentle auto-scroll near list edges
+      const listEl = stepsListRef.current;
+      if (listEl) {
+        const listRect = listEl.getBoundingClientRect();
+        const edgeZone = 34;
+        if (e.clientY < listRect.top + edgeZone) {
+          listEl.scrollTop -= 8;
+        } else if (e.clientY > listRect.bottom - edgeZone) {
+          listEl.scrollTop += 8;
+        }
+      }
+
+      const steps = selectedPlanRef.current.steps;
+      let nextTarget: { stepId: string; position: 'before' | 'after' } | null = null;
+
+      for (const step of steps) {
+        if (step.id === session.stepId) {
+          continue;
+        }
+        const el = rowRefs.current.get(step.id);
+        if (!el) {
+          continue;
+        }
+        const rect = el.getBoundingClientRect();
+        const midY = rect.top + rect.height * 0.5;
+        if (e.clientY < midY) {
+          nextTarget = { stepId: step.id, position: 'before' };
+          break;
+        }
+        nextTarget = { stepId: step.id, position: 'after' };
+      }
+
+      session.dropTarget = nextTarget;
+      setDropIndicator((prev) => {
+        if (
+          prev?.stepId === nextTarget?.stepId &&
+          prev?.position === nextTarget?.position
+        ) {
+          return prev;
+        }
+        return nextTarget;
+      });
+    };
+
+    const handlePointerUp = () => finishPointerDrag();
+    const handlePointerCancel = () => {
+      dragSessionRef.current = null;
+      setDraggingStepId(null);
+      setDropIndicator(null);
+      setDragOffsetY(0);
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+    };
+
+    window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerCancel);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerCancel);
+    };
+  }, [draggingStepId, finishPointerDrag]);
+
+  const handleStepPointerDown = (
+    e: React.PointerEvent<HTMLElement>,
+    stepId: string,
+  ) => {
+    if (e.button !== 0 || selectedPlan.steps.length <= 1) {
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, select')) {
+      return;
+    }
+    e.preventDefault();
+    dragSessionRef.current = {
+      stepId,
+      startY: e.clientY,
+      hasMoved: false,
+      dropTarget: null,
+    };
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'grabbing';
+    setDraggingStepId(stepId);
+    setDragOffsetY(0);
+    setDropIndicator(null);
   };
 
   return (
@@ -224,6 +375,41 @@ export function PlanStudio({
             );
           })}
         </div>
+        {onResetPresets && (
+          <div className="ps-list-footer">
+            {confirmResetPresets ? (
+              <div className="ps-reset-confirm">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setConfirmResetPresets(false)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    onResetPresets();
+                    setConfirmResetPresets(false);
+                  }}
+                >
+                  确认恢复
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="ps-reset-link"
+                onClick={() => setConfirmResetPresets(true)}
+                title="将内置 3 套预设恢复为最新科学推荐配置（保留自定义方案）"
+              >
+                <RotateCcw size={12} />
+                恢复默认预设
+              </button>
+            )}
+          </div>
+        )}
       </aside>
 
       {/* Right Column: Plan Orchestrator */}
@@ -268,7 +454,19 @@ export function PlanStudio({
                 type="button"
                 className="btn btn-primary btn-sm"
                 disabled={selectedPlan.steps.length === 0}
-                onClick={() => onStartPlan(selectedPlan)}
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  onStartPlan(selectedPlan, {
+                    buttonRect: {
+                      x: r.left,
+                      y: r.top,
+                      width: r.width,
+                      height: r.height,
+                    },
+                    buttonLabel: '直接开始',
+                    source: 'button',
+                  });
+                }}
               >
                 <Play size={13} />
                 直接开始
@@ -364,10 +562,10 @@ export function PlanStudio({
             <span className="ps-panel-title tabular-nums">
               编排步骤 · {selectedPlan.steps.length} 步 · 共 {totalSec} 秒
             </span>
-            <span className="ps-panel-sub">支持拖拽或按钮调整顺序与单步时长</span>
+            <span className="ps-panel-sub">拖拽步骤调整顺序，右侧调节单步时长</span>
           </div>
 
-          <div className="ps-steps-list">
+          <div ref={stepsListRef} className="ps-steps-list">
             {selectedPlan.steps.length === 0 ? (
               <div className="ps-empty-steps">点击下方模块添加训练步骤</div>
             ) : (
@@ -375,48 +573,50 @@ export function PlanStudio({
                 const meta = getExerciseMeta(step.exerciseId);
                 const canDecrease = step.durationSec > meta.minDurationSec;
                 const canIncrease = step.durationSec < meta.maxDurationSec;
-                const isDragging = draggedStepId === step.id;
-                const isDragOver =
-                  dragOverStepId === step.id && draggedStepId !== step.id;
+                const isDragging = draggingStepId === step.id;
+                const isDropBefore =
+                  dropIndicator?.stepId === step.id &&
+                  dropIndicator.position === 'before';
+                const isDropAfter =
+                  dropIndicator?.stepId === step.id &&
+                  dropIndicator.position === 'after';
 
                 return (
                   <div
                     key={step.id}
+                    ref={(el) => {
+                      if (el) {
+                        rowRefs.current.set(step.id, el);
+                      } else {
+                        rowRefs.current.delete(step.id);
+                      }
+                    }}
                     className={`ps-step-row${isDragging ? ' is-dragging' : ''}${
-                      isDragOver ? ' is-drag-over' : ''
-                    }`}
-                    draggable
-                    onDragStart={(e) => {
-                      setDraggedStepId(step.id);
-                      e.dataTransfer.effectAllowed = 'move';
-                      e.dataTransfer.setData('text/plain', step.id);
-                    }}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = 'move';
-                      if (dragOverStepId !== step.id) {
-                        setDragOverStepId(step.id);
-                      }
-                    }}
-                    onDragLeave={() => {
-                      if (dragOverStepId === step.id) {
-                        setDragOverStepId(null);
-                      }
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      handleDropStep(step.id);
-                    }}
-                    onDragEnd={() => {
-                      setDraggedStepId(null);
-                      setDragOverStepId(null);
-                    }}
+                      isDropBefore ? ' is-drop-before' : ''
+                    }${isDropAfter ? ' is-drop-after' : ''}`}
+                    style={
+                      isDragging && dragOffsetY !== 0
+                        ? { transform: `translate3d(0, ${dragOffsetY.toFixed(1)}px, 0)` }
+                        : undefined
+                    }
+                    onPointerDown={(e) => handleStepPointerDown(e, step.id)}
                   >
                     <div className="ps-step-left">
                       <span
                         className="ps-drag-handle"
-                        title="拖拽调整顺序"
-                        aria-hidden="true"
+                        role="button"
+                        tabIndex={0}
+                        title="按住拖拽调整顺序（聚焦后可用方向键上下微调）"
+                        aria-label={`拖动调整第 ${index + 1} 步 ${meta.name} 顺序`}
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            handleMoveStepByKeyboard(index, -1);
+                          } else if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            handleMoveStepByKeyboard(index, 1);
+                          }
+                        }}
                       >
                         <GripVertical size={15} />
                       </span>
@@ -461,28 +661,6 @@ export function PlanStudio({
                           <Plus size={12} />
                         </button>
                       </div>
-
-                      <button
-                        type="button"
-                        className="ps-icon-btn"
-                        disabled={index === 0}
-                        onClick={() => handleMoveStep(index, -1)}
-                        aria-label="上移一步"
-                        title="上移"
-                      >
-                        <ArrowUp size={14} />
-                      </button>
-
-                      <button
-                        type="button"
-                        className="ps-icon-btn"
-                        disabled={index === selectedPlan.steps.length - 1}
-                        onClick={() => handleMoveStep(index, 1)}
-                        aria-label="下移一步"
-                        title="下移"
-                      >
-                        <ArrowDown size={14} />
-                      </button>
 
                       <button
                         type="button"
@@ -532,7 +710,18 @@ export function PlanStudio({
                 <button
                   type="button"
                   className="ps-module-try-btn"
-                  onClick={() => onStartSingleExercise(meta.id)}
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    onStartSingleExercise(meta.id, {
+                      buttonRect: {
+                        x: r.left,
+                        y: r.top,
+                        width: r.width,
+                        height: r.height,
+                      },
+                      source: 'button',
+                    });
+                  }}
                   title="单练体验"
                   aria-label={`单练体验 ${meta.name}`}
                 >

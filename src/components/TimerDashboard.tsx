@@ -1,6 +1,6 @@
 import { BellRing, Pause, Play, RotateCcw, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { getExerciseMeta, getPlanTotalDurationSec } from '../store/storage';
-import type { IntervalUnit, VisionPlan } from '../types/vision';
+import type { IntervalUnit, TrainingLaunchOrigin, VisionPlan } from '../types/vision';
 
 export type TimerStatus = 'idle' | 'running' | 'paused';
 
@@ -12,11 +12,15 @@ export interface TimerDashboardProps {
   totalDurationSec: number;
   isSnoozed: boolean;
   todaySessions: number;
+  dndDeferReason?: string | null;
+  manualDnd?: boolean;
+  isIdleAway?: boolean;
+  idleThresholdMinutes?: number;
   onSelectActivePlan: (planId: string) => void;
   onStart: () => void;
   onPause: () => void;
   onReset: () => void;
-  onStartPlanNow: () => void;
+  onStartPlanNow: (launchOrigin?: TrainingLaunchOrigin) => void;
   onTestReminder: () => void;
   onEditActivePlan: () => void;
 }
@@ -64,6 +68,10 @@ export function TimerDashboard({
   totalDurationSec,
   isSnoozed,
   todaySessions,
+  dndDeferReason = null,
+  manualDnd = false,
+  isIdleAway = false,
+  idleThresholdMinutes = 5,
   onSelectActivePlan,
   onStart,
   onPause,
@@ -79,14 +87,48 @@ export function TimerDashboard({
   const { text: clockText, isLong } = formatCountdown(remainingMs);
   const planTotalSec = getPlanTotalDurationSec(activePlan);
 
-  const statusLabel =
-    timerStatus === 'running'
-      ? isSnoozed
-        ? '推迟缓冲'
-        : '护眼计时中'
+  const statusLabel = isIdleAway
+    ? '离席暂挂'
+    : timerStatus === 'running'
+      ? dndDeferReason
+        ? '勿扰延后中'
+        : isSnoozed
+          ? '推迟缓冲'
+          : '护眼计时中'
       : timerStatus === 'paused'
         ? '已暂停'
         : '准备就绪';
+
+  const statusPillVariant =
+    isIdleAway || timerStatus === 'paused' || Boolean(dndDeferReason)
+      ? ' is-paused'
+      : timerStatus === 'running'
+        ? ' is-running'
+        : '';
+
+  const ringIsAmber =
+    timerStatus === 'paused' || isIdleAway || Boolean(dndDeferReason);
+
+  const subHintText = isIdleAway
+    ? '离席中 · 返回后自动重置'
+    : dndDeferReason
+      ? `勿扰（${dndDeferReason}）`
+      : isSnoozed
+        ? '推迟 5 分钟'
+        : `${activePlan.name} · 每 ${formatIntervalText(
+            activePlan.intervalValue,
+            activePlan.intervalUnit,
+          )}`;
+
+  const statusStripText = isIdleAway
+    ? `检测到键鼠空闲超过 ${idleThresholdMinutes} 分钟，恢复活动后将自动重置满周期计时`
+    : dndDeferReason
+      ? `勿扰延后中（${dndDeferReason}）· 已自动推迟 5 分钟，不弹窗不播音`
+      : manualDnd
+        ? `手动勿扰已开启 · 到点将自动延后 5 分钟（今日已护眼 ${todaySessions} 次）`
+        : todaySessions > 0
+          ? `今日已护眼 ${todaySessions} 次 · 到点按启用方案提醒`
+          : '今日尚未休息 · 到点按启用方案提醒';
 
   const stepFlowSummary =
     activePlan.steps.length > 0
@@ -137,7 +179,7 @@ export function TimerDashboard({
             r={RING_RADIUS}
           />
           <circle
-            className={`timer-ring-progress${timerStatus === 'paused' ? ' is-paused' : ''}`}
+            className={`timer-ring-progress${ringIsAmber ? ' is-paused' : ''}`}
             cx="118"
             cy="118"
             r={RING_RADIUS}
@@ -146,15 +188,7 @@ export function TimerDashboard({
           />
         </svg>
         <div className="timer-ring-center">
-          <span
-            className={`timer-status-pill${
-              timerStatus === 'running'
-                ? ' is-running'
-                : timerStatus === 'paused'
-                  ? ' is-paused'
-                  : ''
-            }`}
-          >
+          <span className={`timer-status-pill${statusPillVariant}`}>
             {statusLabel}
           </span>
           <div
@@ -163,13 +197,8 @@ export function TimerDashboard({
           >
             {clockText}
           </div>
-          <span className="timer-sub-hint" title={activePlan.name}>
-            {isSnoozed
-              ? '推迟 5 分钟'
-              : `${activePlan.name} · 每 ${formatIntervalText(
-                  activePlan.intervalValue,
-                  activePlan.intervalUnit,
-                )}`}
+          <span className="timer-sub-hint" title={subHintText}>
+            {subHintText}
           </span>
         </div>
       </div>
@@ -213,7 +242,14 @@ export function TimerDashboard({
           type="button"
           className="btn btn-secondary"
           disabled={activePlan.steps.length === 0}
-          onClick={onStartPlanNow}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            onStartPlanNow({
+              buttonRect: { x: r.left, y: r.top, width: r.width, height: r.height },
+              buttonLabel: '立即开始方案',
+              source: 'button',
+            });
+          }}
         >
           <Sparkles size={15} />
           立即开始方案
@@ -234,11 +270,7 @@ export function TimerDashboard({
         </button>
       </div>
 
-      <p className="timer-status-strip tabular-nums">
-        {todaySessions > 0
-          ? `今日已护眼 ${todaySessions} 次 · 到点按启用方案提醒`
-          : '今日尚未休息 · 到点按启用方案提醒'}
-      </p>
+      <p className="timer-status-strip tabular-nums">{statusStripText}</p>
     </section>
   );
 }

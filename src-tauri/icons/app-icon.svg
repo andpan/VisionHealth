@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7F5EE"/>
+      <stop offset="100%" stop-color="#EAE7DC"/>
+    </linearGradient>
+    <linearGradient id="eyeStroke" x1="92" y1="180" x2="420" y2="332" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1F5C4E"/>
+      <stop offset="55%" stop-color="#276F5F"/>
+      <stop offset="100%" stop-color="#2E7D6B"/>
+    </linearGradient>
+    <radialGradient id="irisGrad" cx="44%" cy="40%" r="60%">
+      <stop offset="0%" stop-color="#358C78"/>
+      <stop offset="55%" stop-color="#266E5E"/>
+      <stop offset="100%" stop-color="#1B5044"/>
+    </radialGradient>
+    <radialGradient id="softHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#DCE9E1" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#DCE9E1" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Soft warm-ivory rounded square container -->
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bgGrad)" stroke="#CBD8D0" stroke-width="10"/>
+
+  <!-- Subtle inner sage halo -->
+  <circle cx="256" cy="256" r="176" fill="url(#softHalo)"/>
+
+  <!-- Calm eye silhouette (matching src/App.tsx proportions) -->
+  <path
+    d="M84 256C132 178 194 139 256 139C318 139 380 178 428 256C380 334 318 373 256 373C194 373 132 334 84 256Z"
+    fill="#FAF9F4"
+    stroke="url(#eyeStroke)"
+    stroke-width="30"
+    stroke-linejoin="round"
+    stroke-linecap="round"
+  />
+
+  <!-- Soft sage outer iris ring -->
+  <circle cx="256" cy="256" r="72" fill="#DCE9E1"/>
+
+  <!-- Main deep forest-green iris -->
+  <circle cx="256" cy="256" r="58" fill="url(#irisGrad)"/>
+
+  <!-- Calm pupil center -->
+  <circle cx="256" cy="256" r="24" fill="#143D33"/>
+
+  <!-- Subtle warm catchlights -->
+  <circle cx="274" cy="236" r="11" fill="#F4F2EB" opacity="0.92"/>
+  <circle cx="238" cy="272" r="5" fill="#DCE9E1" opacity="0.65"/>
+</svg>

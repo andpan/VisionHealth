@@ -2,19 +2,57 @@
   "name": "vision-health",
   "private": true,
   "version": "0.1.0",
+  "description": "舒目 VisionHealth — 面向久坐屏幕办公人群的工位视觉缓解与温和护眼提醒工具（Web & Tauri 2 桌面端）",
+  "license": "MIT",
+  "author": "VisionHealth Contributors",
+  "homepage": "https://github.com/andpan/VisionHealth#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/andpan/VisionHealth.git"
+  },
+  "bugs": {
+    "url": "https://github.com/andpan/VisionHealth/issues"
+  },
+  "keywords": [
+    "eye-care",
+    "vision-health",
+    "eye-strain",
+    "20-20-20",
+    "break-reminder",
+    "desktop-app",
+    "tauri",
+    "react",
+    "typescript"
+  ],
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc -b --noEmit"
+    "typecheck": "tsc -b --noEmit",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "rust:test": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "rust:clippy": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
+    "rust:fmt": "cargo fmt --manifest-path src-tauri/Cargo.toml",
+    "rust:fmt:check": "cargo fmt --manifest-path src-tauri/Cargo.toml -- --check",
+    "check": "pnpm run typecheck && pnpm run rust:fmt:check && pnpm run rust:clippy && pnpm run rust:test"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-autostart": "^2.7.0",
+    "@tauri-apps/plugin-notification": "^2.8.1",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",

@@ -1,12 +1,28 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { ExerciseProps } from '../types/vision';
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
+import type { ExerciseProps, ExerciseStageMode } from '../types/vision';
+import { ExerciseWallClock } from './exerciseClock';
+import {
+  clamp,
+  easeFluidOut,
+  easeOrganicBloom,
+  easeSmoother,
+  lerp,
+  remap01,
+  windowEase,
+} from './morphMath';
 import './trainersA.css';
 
 interface SaccadeAnchor {
   id: number;
   label: string;
-  ox: number; // -1 = left, 0 = center, +1 = right
-  oy: number; // -1 = top, 0 = center, +1 = bottom
+  ox: number;
+  oy: number;
 }
 
 interface Point {
@@ -23,14 +39,11 @@ interface OpticalField {
   halfH: number;
 }
 
-interface SaccadeColors {
-  comet: string;
-  guide: string;
-}
-
-const STEP_DURATION_SEC = 1.8;
-const COMET_DURATION_SEC = 0.28;
+// 2.0s per saccade anchor aligns 40s = 20 clean transitions
+const STEP_DURATION_SEC = 2.0;
+const GLIDE_DURATION_SEC = 0.32;
 const HINT_FADE_SEC = 4.0;
+const DEFAULT_MORPH_MS = 1800;
 const HOLD_RING_RADIUS = 21;
 const HOLD_RING_CIRCUMFERENCE = 2 * Math.PI * HOLD_RING_RADIUS;
 
@@ -45,27 +58,15 @@ const SACCADE_ANCHORS: readonly SaccadeAnchor[] = [
   { id: 7, label: '左上', ox: -1, oy: -1 },
 ];
 
-/**
- * Balanced 16-step non-adjacent saccade sequence.
- * Every consecutive jump has circular distance 3 or 4 across the optical field.
- */
 const JUMP_SEQUENCE: readonly number[] = [
   7, 3, 0, 4, 1, 5, 2, 6, 3, 7, 4, 0, 5, 1, 6, 2,
 ];
-
-function clamp(v: number, min: number, max: number): number {
-  return v < min ? min : v > max ? max : v;
-}
 
 function easeOutCubic(t: number): number {
   const c = clamp(t, 0, 1);
   return 1 - Math.pow(1 - c, 3);
 }
 
-/**
- * Evaluates cubic-bezier(0.4, 0, 0.2, 1) cleanly via Newton-Raphson solver
- * so the canvas guiding gaze comet matches CSS ease-in-out motion identically.
- */
 function easeStandardMaterial(x: number): number {
   const clamped = clamp(x, 0, 1);
   if (clamped <= 0) return 0;
@@ -86,42 +87,17 @@ function easeStandardMaterial(x: number): number {
   return 3 * mt * t * t + t * t * t;
 }
 
-function withAlpha(color: string, alpha: number): string {
-  const trimmed = color.trim();
-  const a = clamp(alpha, 0, 1).toFixed(3);
-
-  const hexMatch = /^#([0-9a-f]{6})$/i.exec(trimmed);
-  if (hexMatch) {
-    const intVal = parseInt(hexMatch[1], 16);
-    const r = (intVal >> 16) & 255;
-    const g = (intVal >> 8) & 255;
-    const b = intVal & 255;
-    return `rgba(${r}, ${g}, ${b}, ${a})`;
-  }
-
-  const rgbMatch = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(trimmed);
-  if (rgbMatch) {
-    return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${a})`;
-  }
-
-  return `rgba(46, 125, 107, ${a})`;
-}
-
-/**
- * Centered ergonomic Optical Field inside 100vw x 100vh:
- * - Guarantees >= 98px top & bottom clearance (zero collision with floating HUD)
- * - Caps width & aspect ratio (<= 1.85) so 2K/4K/ultrawide screens never strain the neck
- */
 function computeOpticalField(width: number, height: number): OpticalField {
   const rawW =
     width < 640
-      ? Math.max(200, width - 88)
-      : Math.min(width - 144, Math.max(520, Math.min(width * 0.76, 1240)));
+      ? Math.max(200, width - 76)
+      : Math.min(width - 128, Math.max(520, width * 0.82));
   const fieldH = Math.max(
     180,
-    Math.min(height - 196, Math.max(340, Math.min(height * 0.66, 720))),
+    Math.min(height - 176, Math.max(340, height * 0.74)),
   );
-  const fieldW = Math.max(200, Math.min(rawW, fieldH * 1.85));
+  // Ultrawide aspect guardrail keeps ocular saccade angle inside safe ergonomic envelope
+  const fieldW = Math.max(200, Math.min(rawW, fieldH * 2.1));
 
   return {
     width,
@@ -141,28 +117,24 @@ function getAnchorPoint(anchorId: number, field: OpticalField): Point {
   };
 }
 
-function readSaccadeColors(
-  el: HTMLElement | null,
-  theme: 'day' | 'night',
-): SaccadeColors {
-  const fallback: SaccadeColors =
-    theme === 'night'
-      ? { comet: '#6BA895', guide: '#555E58' }
-      : { comet: '#2E7D6B', guide: '#BFC9BC' };
-
-  if (!el || typeof window === 'undefined') return fallback;
-  const cs = window.getComputedStyle(el);
-  return {
-    comet: cs.getPropertyValue('--target-primary').trim() || fallback.comet,
-    guide: cs.getPropertyValue('--border-strong').trim() || fallback.guide,
-  };
-}
-
 function evalQuadBezier(p0: Point, pc: Point, p1: Point, t: number): Point {
   const mt = 1 - t;
   return {
     x: mt * mt * p0.x + 2 * mt * t * pc.x + t * t * p1.x,
     y: mt * mt * p0.y + 2 * mt * t * pc.y + t * t * p1.y,
+  };
+}
+
+function computeArcControl(p0: Point, p1: Point, flipSign: number): Point {
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const nx = -dy / dist;
+  const ny = dx / dist;
+  const arcLift = Math.min(22, dist * 0.036) * flipSign;
+  return {
+    x: (p0.x + p1.x) * 0.5 + nx * arcLift,
+    y: (p0.y + p1.y) * 0.5 + ny * arcLift,
   };
 }
 
@@ -172,12 +144,13 @@ export const SaccadeExercise: React.FC<ExerciseProps> = ({
   theme,
   onCue,
   onComplete,
+  stageMode = 'active',
+  morphDurationMs = DEFAULT_MORPH_MS,
 }) => {
   const safeDuration = Math.max(1, durationSec);
 
   const [stepIndex, setStepIndex] = useState<number>(0);
-  const [remainingSec, setRemainingSec] = useState<number>(Math.ceil(safeDuration));
-  const [hintHidden, setHintHidden] = useState<boolean>(false);
+  const [introArrived, setIntroArrived] = useState<boolean>(stageMode !== 'intro');
   const [field, setField] = useState<OpticalField>(() =>
     computeOpticalField(
       typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -185,9 +158,22 @@ export const SaccadeExercise: React.FC<ExerciseProps> = ({
     ),
   );
 
+  // DOM refs for zero-redraw GPU compositor animations
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const guideSvgRef = useRef<SVGSVGElement | null>(null);
+  const guideLinesGroupRef = useRef<SVGGElement | null>(null);
+  const crossRef = useRef<HTMLDivElement | null>(null);
+  const gliderRef = useRef<HTMLDivElement | null>(null);
+  const hintRef = useRef<HTMLDivElement | null>(null);
+  const metaRef = useRef<HTMLDivElement | null>(null);
+  const remainingTextRef = useRef<HTMLElement | null>(null);
+  const edgeProgressRef = useRef<HTMLDivElement | null>(null);
   const edgeBarFillRef = useRef<HTMLDivElement | null>(null);
+
+  const anchorElRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const pulse1Refs = useRef<Array<SVGCircleElement | null>>([]);
+  const pulse2Refs = useRef<Array<SVGCircleElement | null>>([]);
+  const holdArcRefs = useRef<Array<SVGCircleElement | null>>([]);
 
   const onCueRef = useRef(onCue);
   const onCompleteRef = useRef(onComplete);
@@ -197,150 +183,158 @@ export const SaccadeExercise: React.FC<ExerciseProps> = ({
   const isPausedRef = useRef(isPaused);
   isPausedRef.current = isPaused;
 
-  const themeRef = useRef(theme);
-  themeRef.current = theme;
+  const stageModeRef = useRef<ExerciseStageMode>(stageMode);
+  const morphDurationSecRef = useRef<number>(
+    Math.max(0.25, morphDurationMs / 1000),
+  );
 
-  const colorsRef = useRef<SaccadeColors>(readSaccadeColors(null, theme));
   const fieldRef = useRef<OpticalField>(field);
-
+  const activeClockRef = useRef<ExerciseWallClock>(new ExerciseWallClock());
+  const morphClockRef = useRef<ExerciseWallClock>(new ExerciseWallClock());
   const elapsedRef = useRef<number>(0);
-  const lastFrameTimeRef = useRef<number | null>(null);
   const completedRef = useRef<boolean>(false);
   const lastStepFiredRef = useRef<number>(-1);
   const hintHiddenRef = useRef<boolean>(false);
   const lastRemainingRef = useRef<number>(Math.ceil(safeDuration));
+  const lastEdgeUpdateMsRef = useRef<number>(0);
 
-  // Permanently mounted SVG ref arrays indexed by anchor.id (0..7)
-  const pulse1Refs = useRef<Array<SVGCircleElement | null>>([]);
-  const pulse2Refs = useRef<Array<SVGCircleElement | null>>([]);
-  const holdArcRefs = useRef<Array<SVGCircleElement | null>>([]);
+  // Lifecycle morph refs
+  const introProgressRef = useRef<number>(stageMode === 'intro' ? 0 : 1);
+  const hadIntroRef = useRef<boolean>(stageMode === 'intro');
+  const introArrivedRef = useRef<boolean>(stageMode !== 'intro');
+  const currentGliderPtRef = useRef<Point>({ x: field.cx, y: field.cy });
+  const outroFromPtRef = useRef<Point>(getAnchorPoint(JUMP_SEQUENCE[0], field));
 
-  /**
-   * Draws crisp 1px pixel-space dashed guide lines (strictly 1:1 undistorted on
-   * every viewport aspect ratio) plus the whisper-soft guiding gaze comet.
-   */
-  const drawCanvasFrame = useCallback((step: number, stepTime: number) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+  const applyAnchorRadial = useCallback(
+    (f: OpticalField, progress: number, staggerSpread = 0) => {
+      for (let i = 0; i < SACCADE_ANCHORS.length; i++) {
+        const el = anchorElRefs.current[i];
+        if (!el) continue;
+        const a = SACCADE_ANCHORS[i];
+        // Gentle radial wave around the 8 anchors (first target blooms slightly earlier)
+        const orderIndex = (i + 1) % SACCADE_ANCHORS.length;
+        const delay = staggerSpread * (orderIndex / (SACCADE_ANCHORS.length - 1));
+        const localT =
+          staggerSpread > 0
+            ? remap01(progress, delay, Math.min(1, delay + (1 - staggerSpread)))
+            : clamp(progress, 0, 1);
 
-    const f = fieldRef.current;
-    const colors = colorsRef.current;
-    ctx.clearRect(0, 0, f.width, f.height);
+        const posEase = easeOrganicBloom(localT);
+        const opEase = easeFluidOut(clamp(localT * 1.35, 0, 1));
+        const radial = lerp(0.1, 1.0, posEase);
+        const scale = lerp(0.26, 1.0, posEase);
 
-    // 1. Crisp 1px pixel-space dashed opposite & diagonal guide lines
-    const leftX = f.cx - f.halfW;
-    const rightX = f.cx + f.halfW;
-    const topY = f.cy - f.halfH;
-    const bottomY = f.cy + f.halfH;
+        const x = f.cx + a.ox * f.halfW * radial;
+        const y = f.cy + a.oy * f.halfH * radial;
+        el.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) translate(-50%, -50%) scale(${scale.toFixed(4)})`;
+        el.style.opacity = clamp(opEase, 0, 1).toFixed(3);
+      }
+    },
+    [],
+  );
 
-    ctx.save();
-    ctx.strokeStyle = withAlpha(colors.guide, 0.36);
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 8]);
-    ctx.beginPath();
-    // Horizontal & vertical axes
-    ctx.moveTo(leftX, f.cy);
-    ctx.lineTo(rightX, f.cy);
-    ctx.moveTo(f.cx, topY);
-    ctx.lineTo(f.cx, bottomY);
-    // Diagonals
-    ctx.moveTo(leftX, topY);
-    ctx.lineTo(rightX, bottomY);
-    ctx.moveTo(rightX, topY);
-    ctx.lineTo(leftX, bottomY);
-    ctx.stroke();
-    ctx.restore();
+  const applyGuideLines = useCallback(
+    (f: OpticalField, extent: number, opacity: number) => {
+      if (guideSvgRef.current) {
+        guideSvgRef.current.style.opacity = clamp(opacity, 0, 1).toFixed(3);
+      }
+      if (guideLinesGroupRef.current) {
+        const s = clamp(extent, 0.001, 1);
+        guideLinesGroupRef.current.setAttribute(
+          'transform',
+          `translate(${f.cx.toFixed(2)} ${f.cy.toFixed(2)}) scale(${s.toFixed(4)}) translate(${(-f.cx).toFixed(2)} ${(-f.cy).toFixed(2)})`,
+        );
+      }
+    },
+    [],
+  );
 
-    // 2. Whisper-soft guiding gaze comet during active transition window (0..280ms)
-    // On step 0, launches from exact screen center (50vw, 50vh) so gaze glides seamlessly from the Center Anchor Bridge.
-    if (step < 0 || stepTime < 0 || stepTime >= COMET_DURATION_SEC) {
-      return;
-    }
-
-    const nextId = JUMP_SEQUENCE[step % JUMP_SEQUENCE.length];
-    const p0: Point =
-      step === 0
-        ? { x: f.cx, y: f.cy }
-        : getAnchorPoint(JUMP_SEQUENCE[(step - 1) % JUMP_SEQUENCE.length], f);
-    const p1 = getAnchorPoint(nextId, f);
-
-    const dx = p1.x - p0.x;
-    const dy = p1.y - p0.y;
-    const dist = Math.hypot(dx, dy) || 1;
-    const nx = -dy / dist;
-    const ny = dx / dist;
-    const liftDir = step % 2 === 0 ? 1 : -1;
-    const arcLift = Math.min(20, dist * 0.028) * liftDir;
-    const pc: Point = {
-      x: (p0.x + p1.x) * 0.5 + nx * arcLift,
-      y: (p0.y + p1.y) * 0.5 + ny * arcLift,
-    };
-
-    const rawT = clamp(stepTime / COMET_DURATION_SEC, 0, 1);
-    const headT = easeStandardMaterial(rawT);
-    const tailT = easeStandardMaterial(Math.max(0, rawT - 0.32));
-
-    const fadeIn = clamp(rawT / 0.18, 0, 1);
-    const fadeOut = clamp((1 - rawT) / 0.28, 0, 1);
-    const envelope = fadeIn * fadeOut;
-    if (envelope <= 0.005) return;
-
-    const headPt = evalQuadBezier(p0, pc, p1, headT);
-    const tailPt = evalQuadBezier(p0, pc, p1, tailT);
-
-    ctx.save();
-    const segments = 14;
-    ctx.beginPath();
-    for (let i = 0; i <= segments; i++) {
-      const s = tailT + ((headT - tailT) * i) / segments;
-      const pt = evalQuadBezier(p0, pc, p1, s);
-      if (i === 0) ctx.moveTo(pt.x, pt.y);
-      else ctx.lineTo(pt.x, pt.y);
-    }
-
-    const grad = ctx.createLinearGradient(tailPt.x, tailPt.y, headPt.x, headPt.y);
-    grad.addColorStop(0, withAlpha(colors.comet, 0));
-    grad.addColorStop(0.65, withAlpha(colors.comet, 0.18 * envelope));
-    grad.addColorStop(1, withAlpha(colors.comet, 0.42 * envelope));
-
-    ctx.strokeStyle = grad;
-    ctx.lineWidth = 4.5;
-    ctx.lineCap = 'round';
-    ctx.stroke();
-
-    ctx.fillStyle = withAlpha(colors.comet, 0.2 * envelope);
-    ctx.beginPath();
-    ctx.arc(headPt.x, headPt.y, 13, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = withAlpha(colors.comet, 0.62 * envelope);
-    ctx.beginPath();
-    ctx.arc(headPt.x, headPt.y, 5.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+  const applyGlider = useCallback((pt: Point, scale: number, opacity: number) => {
+    currentGliderPtRef.current = pt;
+    if (!gliderRef.current) return;
+    gliderRef.current.style.transform = `translate3d(${pt.x.toFixed(2)}px, ${pt.y.toFixed(2)}px, 0) translate(-50%, -50%) scale(${scale.toFixed(4)})`;
+    gliderRef.current.style.opacity = clamp(opacity, 0, 1).toFixed(3);
   }, []);
 
-  // Refresh palette & redraw guides on theme toggle
-  useEffect(() => {
-    const id = requestAnimationFrame(() => {
-      colorsRef.current = readSaccadeColors(stageRef.current, theme);
-      const step = Math.floor(elapsedRef.current / STEP_DURATION_SEC);
-      const stepTime = elapsedRef.current % STEP_DURATION_SEC;
-      drawCanvasFrame(step, stepTime);
-    });
-    return () => cancelAnimationFrame(id);
-  }, [theme, drawCanvasFrame]);
+  const applyChromeOpacity = useCallback(
+    (crossOp: number, metaOp: number, edgeOp: number, metaShiftY = 0) => {
+      if (crossRef.current) {
+        crossRef.current.style.opacity = (clamp(crossOp, 0, 1) * 0.5).toFixed(3);
+      }
+      if (metaRef.current) {
+        metaRef.current.style.opacity = clamp(metaOp, 0, 1).toFixed(3);
+        metaRef.current.style.transform = `translate3d(-50%, ${metaShiftY.toFixed(2)}px, 0)`;
+      }
+      if (edgeProgressRef.current) {
+        edgeProgressRef.current.style.opacity = (clamp(edgeOp, 0, 1) * 0.65).toFixed(3);
+      }
+    },
+    [],
+  );
 
-  // Keep high-DPI canvas & centered ergonomic optical field synced on resize
+  // Sync stageMode transitions synchronously before paint (zero 1-frame flash)
+  useLayoutEffect(() => {
+    const prevMode = stageModeRef.current;
+    stageModeRef.current = stageMode;
+    morphDurationSecRef.current = Math.max(0.25, morphDurationMs / 1000);
+
+    const f = fieldRef.current;
+
+    if (stageMode === 'intro') {
+      activeClockRef.current.freeze();
+      morphClockRef.current.reset(0);
+      hadIntroRef.current = true;
+      introProgressRef.current = 0;
+      introArrivedRef.current = false;
+      setIntroArrived(false);
+      applyAnchorRadial(f, 0, 0);
+      applyGuideLines(f, 0.001, 0);
+      applyChromeOpacity(0, 0, 0, 8);
+      applyGlider({ x: f.cx, y: f.cy }, 1, 1);
+      if (hintRef.current) {
+        hintRef.current.classList.add('is-hidden');
+      }
+    } else if (stageMode === 'outro' && prevMode !== 'outro') {
+      activeClockRef.current.freeze();
+      morphClockRef.current.reset(0);
+      if (prevMode === 'intro' && !introArrivedRef.current) {
+        outroFromPtRef.current = { ...currentGliderPtRef.current };
+      } else {
+        const currentStep = Math.floor(elapsedRef.current / STEP_DURATION_SEC);
+        const activeId = JUMP_SEQUENCE[currentStep % JUMP_SEQUENCE.length];
+        outroFromPtRef.current = getAnchorPoint(activeId, f);
+      }
+      applyGlider(outroFromPtRef.current, 1, 1);
+      if (hintRef.current) {
+        hintRef.current.classList.add('is-hidden');
+      }
+    } else if (stageMode === 'active') {
+      morphClockRef.current.freeze();
+      introArrivedRef.current = true;
+      setIntroArrived(true);
+      applyAnchorRadial(f, 1, 0);
+      applyGuideLines(f, 1, 1);
+      applyChromeOpacity(1, 1, 1, 0);
+      applyGlider({ x: f.cx, y: f.cy }, 0.7, 0);
+      if (hintRef.current && !hintHiddenRef.current) {
+        hintRef.current.classList.remove('is-hidden');
+      }
+    }
+  }, [
+    stageMode,
+    morphDurationMs,
+    applyAnchorRadial,
+    applyGuideLines,
+    applyChromeOpacity,
+    applyGlider,
+  ]);
+
+  // Untransformed layout measurement via ResizeObserver
   useEffect(() => {
     const stage = stageRef.current;
-    const canvas = canvasRef.current;
-    if (!stage || !canvas) return;
+    if (!stage) return;
 
     const updateSize = () => {
-      // Read untransformed CSS layout box (clientWidth/clientHeight) so entering CSS scale transforms never skew coordinates.
       const width = Math.max(
         240,
         Math.floor(stage.clientWidth || window.innerWidth),
@@ -349,133 +343,89 @@ export const SaccadeExercise: React.FC<ExerciseProps> = ({
         240,
         Math.floor(stage.clientHeight || window.innerHeight),
       );
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
 
       const nextField = computeOpticalField(width, height);
       fieldRef.current = nextField;
       setField(nextField);
-      colorsRef.current = readSaccadeColors(stage, themeRef.current);
 
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (stageModeRef.current === 'active') {
+        applyAnchorRadial(nextField, 1, 0);
+        applyGuideLines(nextField, 1, 1);
+      } else if (stageModeRef.current === 'intro' && introProgressRef.current < 0.05) {
+        applyAnchorRadial(nextField, 0, 0);
+        applyGuideLines(nextField, 0.001, 0);
+        applyGlider({ x: nextField.cx, y: nextField.cy }, 1, 1);
       }
-
-      const step = Math.floor(elapsedRef.current / STEP_DURATION_SEC);
-      const stepTime = elapsedRef.current % STEP_DURATION_SEC;
-      drawCanvasFrame(step, stepTime);
     };
 
     updateSize();
     const observer = new ResizeObserver(updateSize);
     observer.observe(stage);
     return () => observer.disconnect();
-  }, [drawCanvasFrame]);
+  }, [applyAnchorRadial, applyGuideLines, applyGlider]);
 
   useEffect(() => {
     const dur = Math.max(1, durationSec);
+    activeClockRef.current.reset(0);
+    morphClockRef.current.reset(0);
     elapsedRef.current = 0;
-    lastFrameTimeRef.current = null;
     completedRef.current = false;
     lastStepFiredRef.current = -1;
     hintHiddenRef.current = false;
     lastRemainingRef.current = Math.ceil(dur);
+    lastEdgeUpdateMsRef.current = 0;
     setStepIndex(0);
-    setHintHidden(false);
-    setRemainingSec(Math.ceil(dur));
+    if (remainingTextRef.current) {
+      remainingTextRef.current.textContent = `${Math.ceil(dur)}s`;
+    }
+    if (hintRef.current) {
+      hintRef.current.classList.toggle('is-hidden', stageModeRef.current !== 'active');
+    }
   }, [durationSec]);
 
+  // GPU-composited 60/120/144Hz loop + 250ms background heartbeat
   useEffect(() => {
     let rafId = 0;
 
-    const updateVisualPulse = (elapsed: number) => {
-      const currentStep = Math.floor(elapsed / STEP_DURATION_SEC);
-      const activeId = JUMP_SEQUENCE[currentStep % JUMP_SEQUENCE.length];
-      const stepTime = elapsed % STEP_DURATION_SEC;
-      const stepProgress = clamp(stepTime / STEP_DURATION_SEC, 0, 1);
+    const advanceActiveLogic = (nowMs: number): number => {
+      const running =
+        stageModeRef.current === 'active' &&
+        !isPausedRef.current &&
+        !completedRef.current;
+      const currentElapsed = Math.min(
+        safeDuration,
+        activeClockRef.current.sampleSec(running, nowMs),
+      );
+      elapsedRef.current = currentElapsed;
 
-      const pulseStart = 0.1;
-      const p1Raw = clamp((stepTime - pulseStart) / 0.96, 0, 1);
-      const p1Ease = easeOutCubic(p1Raw);
-
-      const p2Raw = clamp((stepTime - pulseStart - 0.26) / 0.98, 0, 1);
-      const p2Ease = easeOutCubic(p2Raw);
-
-      const p1El = pulse1Refs.current[activeId];
-      if (p1El) {
-        p1El.setAttribute('r', (14 + p1Ease * 21).toFixed(2));
-        p1El.setAttribute(
-          'opacity',
-          (p1Raw > 0 ? (1 - p1Ease) * 0.58 : 0).toFixed(3),
-        );
+      if (!running || completedRef.current) {
+        return currentElapsed;
       }
 
-      const p2El = pulse2Refs.current[activeId];
-      if (p2El) {
-        p2El.setAttribute('r', (14 + p2Ease * 18).toFixed(2));
-        p2El.setAttribute(
-          'opacity',
-          (p2Raw > 0 ? (1 - p2Ease) * 0.38 : 0).toFixed(3),
-        );
-      }
-
-      const holdEl = holdArcRefs.current[activeId];
-      if (holdEl) {
-        const offset = HOLD_RING_CIRCUMFERENCE * stepProgress;
-        holdEl.setAttribute('stroke-dashoffset', offset.toFixed(2));
-      }
-
-      drawCanvasFrame(currentStep, stepTime);
-
-      const overallProgress = clamp(elapsed / safeDuration, 0, 1);
-      if (edgeBarFillRef.current) {
-        edgeBarFillRef.current.style.transform = `scaleX(${overallProgress.toFixed(4)})`;
-      }
-    };
-
-    updateVisualPulse(elapsedRef.current);
-
-    const tick = (now: number) => {
-      if (completedRef.current) {
-        return;
-      }
-
-      if (isPausedRef.current) {
-        lastFrameTimeRef.current = null;
-        rafId = requestAnimationFrame(tick);
-        return;
-      }
-
-      if (lastFrameTimeRef.current === null) {
-        lastFrameTimeRef.current = now;
-      }
-
-      const dt = Math.min(Math.max((now - lastFrameTimeRef.current) / 1000, 0), 0.1);
-      lastFrameTimeRef.current = now;
-      elapsedRef.current += dt;
-
-      if (!hintHiddenRef.current && elapsedRef.current >= HINT_FADE_SEC) {
+      if (!hintHiddenRef.current && currentElapsed >= HINT_FADE_SEC) {
         hintHiddenRef.current = true;
-        setHintHidden(true);
+        if (hintRef.current) {
+          hintRef.current.classList.add('is-hidden');
+        }
       }
 
-      if (elapsedRef.current >= safeDuration) {
-        elapsedRef.current = safeDuration;
-        updateVisualPulse(safeDuration);
+      if (currentElapsed >= safeDuration) {
+        if (edgeBarFillRef.current) {
+          edgeBarFillRef.current.style.transform = 'scaleX(1)';
+        }
         if (lastRemainingRef.current !== 0) {
           lastRemainingRef.current = 0;
-          setRemainingSec(0);
+          if (remainingTextRef.current) {
+            remainingTextRef.current.textContent = '0s';
+          }
         }
         completedRef.current = true;
+        activeClockRef.current.freeze(nowMs);
         onCompleteRef.current();
-        return;
+        return safeDuration;
       }
 
-      const currentElapsed = elapsedRef.current;
       const currentStep = Math.floor(currentElapsed / STEP_DURATION_SEC);
-
       if (currentStep !== lastStepFiredRef.current) {
         lastStepFiredRef.current = currentStep;
         setStepIndex(currentStep);
@@ -485,48 +435,234 @@ export const SaccadeExercise: React.FC<ExerciseProps> = ({
       const nextRemaining = Math.max(0, Math.ceil(safeDuration - currentElapsed));
       if (lastRemainingRef.current !== nextRemaining) {
         lastRemainingRef.current = nextRemaining;
-        setRemainingSec(nextRemaining);
+        if (remainingTextRef.current) {
+          remainingTextRef.current.textContent = `${nextRemaining}s`;
+        }
       }
 
-      updateVisualPulse(currentElapsed);
+      return currentElapsed;
+    };
+
+    const tick = (now: number) => {
+      const mode = stageModeRef.current;
+      const f = fieldRef.current;
+      const morphDur = morphDurationSecRef.current;
+
+      // 1. INTRO: Center dot radiates 4 guide lines + 8 anchors outward -> dot glides seamlessly to Anchor #1 & hands off
+      if (mode === 'intro') {
+        activeClockRef.current.freeze(now);
+        const morphElapsed = morphClockRef.current.sampleSec(!isPausedRef.current, now);
+        const t = clamp(morphElapsed / morphDur, 0, 1);
+        introProgressRef.current = t;
+
+        const linesExtent = windowEase(t, 0.04, 0.54, easeFluidOut);
+        const linesOp = windowEase(t, 0.02, 0.36, easeFluidOut);
+        applyGuideLines(f, linesExtent, linesOp);
+
+        const anchorsProgress = remap01(t, 0.04, 0.58);
+        applyAnchorRadial(f, anchorsProgress, 0.14);
+
+        const crossOp = windowEase(t, 0.42, 0.72, easeFluidOut);
+        const metaT = windowEase(t, 0.62, 0.98, easeFluidOut);
+        applyChromeOpacity(crossOp, metaT, metaT, (1 - metaT) * 8);
+
+        const glideRaw = remap01(t, 0.52, 0.94);
+        const firstAnchorPt = getAnchorPoint(JUMP_SEQUENCE[0], f);
+        if (glideRaw <= 0) {
+          const prePulse = 1 + 0.04 * Math.sin(remap01(t, 0, 0.52) * Math.PI);
+          applyGlider({ x: f.cx, y: f.cy }, prePulse, 1);
+        } else {
+          const e = easeSmoother(glideRaw);
+          const p0 = { x: f.cx, y: f.cy };
+          const pc = computeArcControl(p0, firstAnchorPt, 1);
+          const pt = evalQuadBezier(p0, pc, firstAnchorPt, e);
+
+          if (!introArrivedRef.current && glideRaw >= 0.86) {
+            introArrivedRef.current = true;
+            setIntroArrived(true);
+          }
+
+          const handoffFade = 1 - windowEase(t, 0.92, 1.0, easeSmoother);
+          applyGlider(pt, 1, handoffFade);
+        }
+
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+
+      // 2. OUTRO: Active target core detaches & glides back to (cx, cy) while 8 anchors & guide lines gather home
+      if (mode === 'outro') {
+        activeClockRef.current.freeze(now);
+        const morphElapsed = morphClockRef.current.sampleSec(!isPausedRef.current, now);
+        const t = clamp(morphElapsed / morphDur, 0, 1);
+
+        const metaFade = 1 - windowEase(t, 0.0, 0.32, easeSmoother);
+        const crossFade = 1 - windowEase(t, 0.2, 0.62, easeSmoother);
+        applyChromeOpacity(crossFade, metaFade, metaFade, (1 - metaFade) * 6);
+
+        const retract = 1 - windowEase(t, 0.22, 0.92, easeSmoother);
+        applyAnchorRadial(f, retract, 0);
+        applyGuideLines(f, Math.max(0.001, retract), retract);
+
+        const fromPt = outroFromPtRef.current;
+        const centerPt = { x: f.cx, y: f.cy };
+        const glideT = windowEase(t, 0.04, 0.74, easeSmoother);
+        const pc = computeArcControl(fromPt, centerPt, -1);
+        const pt = evalQuadBezier(fromPt, pc, centerPt, glideT);
+        applyGlider(pt, 1, 1);
+
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+
+      // 3. ACTIVE TRAINING
+      const currentElapsed = advanceActiveLogic(now);
+      if (!completedRef.current && !isPausedRef.current) {
+        const currentStep = Math.floor(currentElapsed / STEP_DURATION_SEC);
+        const activeId = JUMP_SEQUENCE[currentStep % JUMP_SEQUENCE.length];
+        const stepTime = currentElapsed % STEP_DURATION_SEC;
+        const stepProgress = clamp(stepTime / STEP_DURATION_SEC, 0, 1);
+
+        const pulseStart = currentStep === 0 && hadIntroRef.current ? 0 : 0.09;
+        const p1Raw = clamp((stepTime - pulseStart) / 0.96, 0, 1);
+        const p1Ease = easeOutCubic(p1Raw);
+        const p2Raw = clamp((stepTime - pulseStart - 0.26) / 0.98, 0, 1);
+        const p2Ease = easeOutCubic(p2Raw);
+
+        const p1El = pulse1Refs.current[activeId];
+        if (p1El) {
+          p1El.setAttribute('r', (14 + p1Ease * 21).toFixed(2));
+          p1El.setAttribute(
+            'opacity',
+            (p1Raw > 0 ? (1 - p1Ease) * 0.58 : 0).toFixed(3),
+          );
+        }
+
+        const p2El = pulse2Refs.current[activeId];
+        if (p2El) {
+          p2El.setAttribute('r', (14 + p2Ease * 18).toFixed(2));
+          p2El.setAttribute(
+            'opacity',
+            (p2Raw > 0 ? (1 - p2Ease) * 0.38 : 0).toFixed(3),
+          );
+        }
+
+        const holdEl = holdArcRefs.current[activeId];
+        if (holdEl) {
+          const offset = HOLD_RING_CIRCUMFERENCE * stepProgress;
+          holdEl.setAttribute('stroke-dashoffset', offset.toFixed(2));
+        }
+
+        const shouldGlide =
+          stepTime >= 0 &&
+          stepTime < GLIDE_DURATION_SEC &&
+          (currentStep > 0 || !hadIntroRef.current);
+
+        if (shouldGlide) {
+          const p0: Point =
+            currentStep === 0
+              ? { x: f.cx, y: f.cy }
+              : getAnchorPoint(
+                  JUMP_SEQUENCE[(currentStep - 1) % JUMP_SEQUENCE.length],
+                  f,
+                );
+          const p1 = getAnchorPoint(activeId, f);
+          const pc = computeArcControl(p0, p1, currentStep % 2 === 0 ? 1 : -1);
+          const rawT = clamp(stepTime / GLIDE_DURATION_SEC, 0, 1);
+          const e = easeStandardMaterial(rawT);
+          const pt = evalQuadBezier(p0, pc, p1, e);
+          const fadeIn = clamp(rawT / 0.2, 0, 1);
+          const fadeOut = clamp((1 - rawT) / 0.28, 0, 1);
+          applyGlider(pt, 0.72, fadeIn * fadeOut * 0.78);
+        } else {
+          applyGlider({ x: f.cx, y: f.cy }, 0.72, 0);
+        }
+
+        if (edgeBarFillRef.current && now - lastEdgeUpdateMsRef.current >= 66) {
+          lastEdgeUpdateMsRef.current = now;
+          const overallProgress = clamp(currentElapsed / safeDuration, 0, 1);
+          edgeBarFillRef.current.style.transform = `scaleX(${overallProgress.toFixed(4)})`;
+        }
+      }
+
       rafId = requestAnimationFrame(tick);
     };
+
+    const heartbeatId = window.setInterval(() => {
+      if (stageModeRef.current === 'active') {
+        advanceActiveLogic(performance.now());
+      }
+    }, 250);
 
     rafId = requestAnimationFrame(tick);
 
     return () => {
       cancelAnimationFrame(rafId);
-      lastFrameTimeRef.current = null;
+      window.clearInterval(heartbeatId);
     };
-  }, [safeDuration, drawCanvasFrame]);
+  }, [
+    safeDuration,
+    applyAnchorRadial,
+    applyGuideLines,
+    applyChromeOpacity,
+    applyGlider,
+  ]);
 
   const activeAnchorId = JUMP_SEQUENCE[stepIndex % JUMP_SEQUENCE.length];
   const activeAnchor = SACCADE_ANCHORS[activeAnchorId];
   const totalSteps = Math.max(1, Math.ceil(safeDuration / STEP_DURATION_SEC));
+  const showActiveRing =
+    stageMode === 'active' || (stageMode === 'intro' && introArrived);
+
+  const leftX = field.cx - field.halfW;
+  const rightX = field.cx + field.halfW;
+  const topY = field.cy - field.halfH;
+  const bottomY = field.cy + field.halfH;
 
   return (
     <div
       ref={stageRef}
-      className="ta-fullscreen ta-optical-ambient"
+      className="ta-fullscreen"
       data-theme={theme}
       aria-label="四向与对角快速扫视全屏训练区域"
     >
       <div
-        className={`ta-fade-hint ${hintHidden ? 'is-hidden' : ''}`}
-        aria-hidden={hintHidden}
+        ref={hintRef}
+        className={`ta-fade-hint${stageMode !== 'active' ? ' is-hidden' : ''}`}
+        aria-hidden="true"
       >
-        保持头部静止，视线顺着柔和光晕切换至高亮圆环
+        保持头部静止，视线顺着柔和光点切换至高亮圆环
       </div>
 
-      {/* High-DPI pixel-space canvas: crisp 1px dashed guide lines + guiding gaze comet */}
-      <canvas
-        ref={canvasRef}
-        className="ta-saccade-canvas"
+      {/* Static 1:1 pixel-space SVG guide lines radiating smoothly from (cx, cy) */}
+      <svg
+        ref={guideSvgRef}
+        className="ta-static-guide-svg"
+        width={field.width}
+        height={field.height}
+        viewBox={`0 0 ${field.width} ${field.height}`}
         aria-hidden="true"
-      />
+      >
+        <g
+          ref={guideLinesGroupRef}
+          stroke="var(--border-strong)"
+          strokeOpacity="0.34"
+          strokeWidth="1"
+          strokeDasharray="4 8"
+        >
+          <line x1={leftX} y1={field.cy} x2={rightX} y2={field.cy} />
+          <line x1={field.cx} y1={topY} x2={field.cx} y2={bottomY} />
+          <line x1={leftX} y1={topY} x2={rightX} y2={bottomY} />
+          <line x1={rightX} y1={topY} x2={leftX} y2={bottomY} />
+        </g>
+      </svg>
 
       {/* Subtle center posture reference cross */}
-      <div className="ta-saccade-center-cross" aria-hidden="true">
+      <div
+        ref={crossRef}
+        className="ta-saccade-center-cross"
+        aria-hidden="true"
+      >
         <svg viewBox="0 0 32 32" role="presentation">
           <circle
             cx="16"
@@ -558,22 +694,27 @@ export const SaccadeExercise: React.FC<ExerciseProps> = ({
         </svg>
       </div>
 
+      {/* GPU-composited guiding / intro-outro canonical 24px Focal Dot */}
+      <div ref={gliderRef} className="ta-saccade-glider" aria-hidden="true">
+        <div className="ta-focal-halo" />
+        <div className="ta-focal-core">
+          <div className="ta-focal-pinpoint" />
+        </div>
+      </div>
+
       {/* 8 permanently mounted 1:1 anchor rings aligned to centered ergonomic Optical Field */}
       {SACCADE_ANCHORS.map((anchor) => {
-        const isActive = anchor.id === activeAnchorId;
-        const pt = getAnchorPoint(anchor.id, field);
+        const isActive = showActiveRing && anchor.id === activeAnchorId;
         return (
           <div
             key={anchor.id}
-            className={`ta-saccade-anchor ${isActive ? 'is-active' : ''}`}
-            style={{
-              left: `${pt.x}px`,
-              top: `${pt.y}px`,
+            ref={(el) => {
+              anchorElRefs.current[anchor.id] = el;
             }}
+            className={`ta-saccade-anchor ${isActive ? 'is-active' : ''}`}
             aria-hidden={!isActive}
           >
             <svg viewBox="0 0 68 68" role="presentation">
-              {/* Permanently mounted idle ring layer */}
               <g className="ta-saccade-idle-layer">
                 <circle
                   cx="34"
@@ -587,7 +728,6 @@ export const SaccadeExercise: React.FC<ExerciseProps> = ({
                 <circle cx="34" cy="34" r="2.6" fill="var(--border-strong)" />
               </g>
 
-              {/* Permanently mounted concentric pulse & rhythm arc layer */}
               <g className="ta-saccade-pulse-layer">
                 <circle
                   ref={(el) => {
@@ -631,7 +771,6 @@ export const SaccadeExercise: React.FC<ExerciseProps> = ({
                 />
               </g>
 
-              {/* Permanently mounted active bloom core layer */}
               <g className="ta-saccade-active-layer">
                 <circle cx="34" cy="34" r="19" fill="var(--target-glow)" />
                 <circle
@@ -650,7 +789,7 @@ export const SaccadeExercise: React.FC<ExerciseProps> = ({
       })}
 
       {/* Ultra-minimal bottom-center step count & remaining seconds */}
-      <div className="ta-bottom-meta tabular-nums">
+      <div ref={metaRef} className="ta-bottom-meta tabular-nums">
         <span>
           第 <strong>{stepIndex + 1}</strong> / {totalSteps} 次
         </span>
@@ -662,11 +801,11 @@ export const SaccadeExercise: React.FC<ExerciseProps> = ({
           ·
         </span>
         <span>
-          剩余 <strong>{remainingSec}s</strong>
+          剩余 <strong ref={remainingTextRef}>{Math.ceil(safeDuration)}s</strong>
         </span>
       </div>
 
-      <div className="ta-edge-progress" aria-hidden="true">
+      <div ref={edgeProgressRef} className="ta-edge-progress" aria-hidden="true">
         <div ref={edgeBarFillRef} className="ta-edge-progress-fill" />
       </div>
     </div>

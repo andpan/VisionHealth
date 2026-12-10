@@ -1,5 +1,22 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { ExerciseProps } from '../types/vision';
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import type { ExerciseProps, ExerciseStageMode } from '../types/vision';
+import { ExerciseWallClock, VOICE_TAIL_GUARD_SEC } from './exerciseClock';
+import {
+  clamp,
+  easeFluidOut,
+  easeSineInOut,
+  easeSmoother,
+  lerp,
+  remap01,
+  windowEase,
+} from './morphMath';
 import './trainersA.css';
 
 type PursuitPattern = 'infinity' | 'circle' | 'sweep';
@@ -16,17 +33,17 @@ const PATTERN_SPECS: Record<PursuitPattern, PatternSpec> = {
   infinity: {
     id: 'infinity',
     label: '横8字',
-    voiceText: '切换至横八字轨迹，眼球平滑跟随圆点',
+    voiceText: '横八字',
   },
   circle: {
     id: 'circle',
     label: '柔和圆周',
-    voiceText: '切换至柔和圆周轨迹，眼球平滑跟随圆点',
+    voiceText: '画圆周',
   },
   sweep: {
     id: 'sweep',
     label: '横纵往返',
-    voiceText: '切换至横纵往返轨迹，眼球平滑跟随圆点',
+    voiceText: '横纵往返',
   },
 };
 
@@ -35,113 +52,70 @@ interface Point {
   y: number;
 }
 
-interface TrailSample {
-  x: number;
-  y: number;
-  t: number;
-}
-
 interface ArcLengthTable {
   samples: number;
   sNorm: Float64Array;
   xs: Float64Array;
   ys: Float64Array;
+  halfLen: number;
 }
 
 interface StageMetrics {
+  width: number;
+  height: number;
   cx: number;
   cy: number;
   rx: number;
   ry: number;
-  fieldW: number;
-  fieldH: number;
   orbScale: number;
 }
 
-interface PaletteTokens {
-  orbCore: string;
-  orbOuter: string;
-  orbCenterDot: string;
-  guideLine: string;
-  crosshair: string;
-  trail: string;
-}
-
 const INFINITY_LUT_SAMPLES = 240;
-const TRAIL_WINDOW_SEC = 0.44;
-const ENTRY_GLIDE_SEC = 0.65;
-const BLEND_DURATION_SEC = 0.75;
+const INFINITY_PERIOD_SEC = 13.6;
+const CIRCLE_PERIOD_SEC = 11.8;
+const SWITCH_BLEND_SEC = 0.78;
 const HINT_FADE_SEC = 4.0;
-
-function clamp(v: number, min: number, max: number): number {
-  return v < min ? min : v > max ? max : v;
-}
-
-function smoothstep(t: number): number {
-  const c = clamp(t, 0, 1);
-  return c * c * (3 - 2 * c);
-}
-
-function easeInOutCubic(t: number): number {
-  const c = clamp(t, 0, 1);
-  return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
-}
+const DEFAULT_MORPH_MS = 1800;
 
 function cosineEase(u: number): number {
   const c = clamp(u, 0, 1);
   return 0.5 - 0.5 * Math.cos(Math.PI * c);
 }
 
-function withAlpha(color: string, alpha: number): string {
-  const trimmed = color.trim();
-  const a = clamp(alpha, 0, 1).toFixed(3);
-
-  const hexMatch = /^#([0-9a-f]{6})$/i.exec(trimmed);
-  if (hexMatch) {
-    const intVal = parseInt(hexMatch[1], 16);
-    const r = (intVal >> 16) & 255;
-    const g = (intVal >> 8) & 255;
-    const b = intVal & 255;
-    return `rgba(${r}, ${g}, ${b}, ${a})`;
-  }
-
-  const rgbMatch = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(trimmed);
-  if (rgbMatch) {
-    return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${a})`;
-  }
-
-  return `rgba(46, 125, 107, ${a})`;
+function evalQuadBezier(p0: Point, pc: Point, p1: Point, t: number): Point {
+  const mt = 1 - t;
+  return {
+    x: mt * mt * p0.x + 2 * mt * t * pc.x + t * t * p1.x,
+    y: mt * mt * p0.y + 2 * mt * t * pc.y + t * t * p1.y,
+  };
 }
 
-/**
- * Centered ergonomic Optical Field locked to exact (50vw, 50vh) across 1080p-4K
- * and ultrawide displays, preserving harmonious trajectory proportions and
- * symmetric top/bottom HUD clearance.
- */
+function getCircleRx(rx: number, ry: number): number {
+  return Math.min(rx * 0.82, ry * 1.56);
+}
+
 function getStageMetrics(width: number, height: number): StageMetrics {
   const cx = width / 2;
   const cy = height / 2;
-  const ry = Math.max(48, Math.min(height * 0.34, height / 2 - 96, 360));
+  // Use responsive viewport proportions (safe HUD/dock margins) with ultrawide aspect guardrail
+  // so 2K/4K 16:9 monitors reach the ergonomic ±15°–±25° horizontal ocular excursion envelope.
+  const ry = Math.max(56, Math.min(height * 0.37, height / 2 - 88));
   const fieldH = ry * 2;
 
   const rawFieldW =
     width < 640
-      ? Math.max(200, width - 72)
-      : Math.min(width - 120, Math.max(480, Math.min(width * 0.78, 1280)));
+      ? Math.max(200, width - 64)
+      : Math.min(width - 112, Math.max(480, width * 0.82));
   const fieldW = Math.max(200, rawFieldW);
 
-  const rx = Math.min(fieldW / 2, ry * 1.75);
-  const orbScale = clamp(Math.min(fieldW, fieldH) / 600, 0.92, 1.32);
+  const rx = Math.min(fieldW / 2, ry * 2.15);
+  const orbScale = clamp(Math.min(fieldW, fieldH) / 680, 1.0, 1.24);
 
-  return { cx, cy, rx, ry, fieldW, fieldH, orbScale };
+  return { width, height, cx, cy, rx, ry, orbScale };
 }
 
-/**
- * Builds a 240-sample cumulative arc-length lookup table for the figure-8 curve
- * so smooth pursuit moves at constant linear velocity rather than speeding through center.
- */
-function buildInfinityArcTable(width: number, height: number): ArcLengthTable {
-  const { cx, cy, rx, ry } = getStageMetrics(width, height);
+function buildInfinityArcTable(metrics: StageMetrics): ArcLengthTable {
+  const { cx, cy, rx, ry } = metrics;
   const n = INFINITY_LUT_SAMPLES;
   const xs = new Float64Array(n + 1);
   const ys = new Float64Array(n + 1);
@@ -164,7 +138,45 @@ function buildInfinityArcTable(width: number, height: number): ArcLengthTable {
     sNorm[i] = cumLen[i] / totalLen;
   }
 
-  return { samples: n, sNorm, xs, ys };
+  return { samples: n, sNorm, xs, ys, halfLen: totalLen * 0.5 };
+}
+
+function buildInfinitySvgPaths(metrics: StageMetrics): {
+  fullPath: string;
+  rightLobe: string;
+  leftLobe: string;
+  lobeLen: number;
+} {
+  const { cx, cy, rx, ry } = metrics;
+  const halfSteps = 80;
+  const rightParts: string[] = [];
+  const leftParts: string[] = [];
+  let lobeLen = 0;
+  let prevX = cx;
+  let prevY = cy;
+
+  for (let i = 0; i <= halfSteps; i++) {
+    const thetaR = (i / halfSteps) * Math.PI;
+    const xr = cx + rx * Math.sin(thetaR);
+    const yr = cy + ry * Math.sin(2 * thetaR);
+    rightParts.push(`${i === 0 ? 'M' : 'L'} ${xr.toFixed(1)} ${yr.toFixed(1)}`);
+    if (i > 0) {
+      lobeLen += Math.hypot(xr - prevX, yr - prevY);
+    }
+    prevX = xr;
+    prevY = yr;
+
+    const thetaL = Math.PI + (i / halfSteps) * Math.PI;
+    const xl = cx + rx * Math.sin(thetaL);
+    const yl = cy + ry * Math.sin(2 * thetaL);
+    leftParts.push(`${i === 0 ? 'M' : 'L'} ${xl.toFixed(1)} ${yl.toFixed(1)}`);
+  }
+
+  const rightLobe = rightParts.join(' ');
+  const leftLobe = leftParts.join(' ');
+  const fullPath = `${rightLobe} ${leftLobe.replace(/^M/, 'L')} Z`;
+
+  return { fullPath, rightLobe, leftLobe, lobeLen: Math.max(10, lobeLen) };
 }
 
 function sampleInfinityByArcLength(table: ArcLengthTable, sTarget: number): Point {
@@ -187,10 +199,6 @@ function sampleInfinityByArcLength(table: ArcLengthTable, sTarget: number): Poin
   };
 }
 
-/**
- * Samples sweep trajectory with guaranteed zero velocity at every turnaround
- * and a brief 0.25s calm settle at center before switching between X and Y axes.
- */
 function sampleSmoothSweep(
   patternTime: number,
   cx: number,
@@ -198,20 +206,18 @@ function sampleSmoothSweep(
   rx: number,
   ry: number,
 ): Point {
-  const t1 = 1.4; // center -> +rx
-  const t2 = t1 + 2.6; // +rx -> -rx
-  const t3 = t2 + 1.4; // -rx -> center
-  const t4 = t3 + 0.25; // gentle center settle
-  const t5 = t4 + 1.2; // center -> -ry
-  const t6 = t5 + 2.2; // -ry -> +ry
-  const t7 = t6 + 1.2; // +ry -> center
-  const totalPeriod = t7 + 0.25; // gentle center settle
+  const t1 = 1.85;
+  const t2 = t1 + 3.5;
+  const t3 = t2 + 1.85;
+  const t4 = t3 + 0.35;
+  const t5 = t4 + 1.6;
+  const t6 = t5 + 3.1;
+  const t7 = t6 + 1.6;
+  const totalPeriod = t7 + 0.35;
 
   const t = ((patternTime % totalPeriod) + totalPeriod) % totalPeriod;
 
-  if (t < t1) {
-    return { x: cx + rx * cosineEase(t / t1), y: cy };
-  }
+  if (t < t1) return { x: cx + rx * cosineEase(t / t1), y: cy };
   if (t < t2) {
     const u = (t - t1) / (t2 - t1);
     return { x: cx + rx * Math.cos(Math.PI * u), y: cy };
@@ -220,9 +226,7 @@ function sampleSmoothSweep(
     const u = (t - t2) / (t3 - t2);
     return { x: cx - rx * (1 - cosineEase(u)), y: cy };
   }
-  if (t < t4) {
-    return { x: cx, y: cy };
-  }
+  if (t < t4) return { x: cx, y: cy };
   if (t < t5) {
     const u = (t - t4) / (t5 - t4);
     return { x: cx, y: cy - ry * cosineEase(u) };
@@ -241,24 +245,23 @@ function sampleSmoothSweep(
 function samplePatternPoint(
   pattern: PursuitPattern,
   patternTime: number,
-  width: number,
-  height: number,
+  metrics: StageMetrics,
   infinityTable: ArcLengthTable,
 ): Point {
-  const { cx, cy, rx, ry } = getStageMetrics(width, height);
+  const { cx, cy, rx, ry } = metrics;
 
   if (pattern === 'infinity') {
-    const period = 8.4;
-    const p = (((patternTime % period) + period) % period) / period;
-    // Constant linear velocity with ultra-subtle ~10% easing cushion at outer lobes
+    const p =
+      (((patternTime % INFINITY_PERIOD_SEC) + INFINITY_PERIOD_SEC) %
+        INFINITY_PERIOD_SEC) /
+      INFINITY_PERIOD_SEC;
     const sTarget = p + 0.008 * Math.sin(4 * Math.PI * p);
     return sampleInfinityByArcLength(infinityTable, sTarget);
   }
 
   if (pattern === 'circle') {
-    const period = 7.4;
-    const theta = (patternTime / period) * Math.PI * 2 - Math.PI / 2;
-    const crx = Math.min(rx, ry * 1.42);
+    const theta = (patternTime / CIRCLE_PERIOD_SEC) * Math.PI * 2 - Math.PI / 2;
+    const crx = getCircleRx(rx, ry);
     const cry = ry;
     return {
       x: cx + crx * Math.cos(theta),
@@ -269,225 +272,36 @@ function samplePatternPoint(
   return sampleSmoothSweep(patternTime, cx, cy, rx, ry);
 }
 
-function readPaletteFromElement(
-  el: HTMLElement | null,
-  theme: 'day' | 'night',
-): PaletteTokens {
-  const fallback: PaletteTokens =
-    theme === 'night'
-      ? {
-          orbCore: '#6BA895',
-          orbOuter: '#89BCA9',
-          orbCenterDot: '#1E2421',
-          guideLine: '#555E58',
-          crosshair: '#444B46',
-          trail: '#6BA895',
-        }
-      : {
-          orbCore: '#1F5C4E',
-          orbOuter: '#2E7D6B',
-          orbCenterDot: '#F4F2EB',
-          guideLine: '#BFC9BC',
-          crosshair: '#D5DDD2',
-          trail: '#2E7D6B',
-        };
-
-  if (!el || typeof window === 'undefined') {
-    return fallback;
-  }
-
-  const cs = window.getComputedStyle(el);
-  const pick = (token: string, fb: string) => {
-    const val = cs.getPropertyValue(token).trim();
-    return val || fb;
-  };
-
-  return {
-    orbCore: pick('--accent', fallback.orbCore),
-    orbOuter: pick('--target-primary', fallback.orbOuter),
-    orbCenterDot: pick('--accent-text', fallback.orbCenterDot),
-    guideLine: pick('--border-strong', fallback.guideLine),
-    crosshair: pick('--border-muted', fallback.crosshair),
-    trail: pick('--target-primary', fallback.trail),
-  };
-}
-
-function drawGuideTrajectory(
-  ctx: CanvasRenderingContext2D,
-  pattern: PursuitPattern,
-  metrics: StageMetrics,
-  palette: PaletteTokens,
-) {
-  const { cx, cy, rx, ry } = metrics;
-
-  ctx.save();
-  ctx.strokeStyle = palette.crosshair;
-  ctx.globalAlpha = 0.45;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(cx - 10, cy);
-  ctx.lineTo(cx + 10, cy);
-  ctx.moveTo(cx, cy - 10);
-  ctx.lineTo(cx, cy + 10);
-  ctx.stroke();
-
-  ctx.strokeStyle = palette.guideLine;
-  ctx.globalAlpha = 0.36;
-  ctx.lineWidth = 1.5;
-  ctx.setLineDash([6, 8]);
-  ctx.lineCap = 'round';
-
-  if (pattern === 'infinity') {
-    ctx.beginPath();
-    const steps = 160;
-    for (let i = 0; i <= steps; i++) {
-      const t = (i / steps) * Math.PI * 2;
-      const x = cx + rx * Math.sin(t);
-      const y = cy + ry * Math.sin(2 * t);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-    ctx.stroke();
-  } else if (pattern === 'circle') {
-    const crx = Math.min(rx, ry * 1.42);
-    const cry = ry;
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, crx, cry, 0, 0, Math.PI * 2);
-    ctx.stroke();
-  } else {
-    ctx.beginPath();
-    ctx.moveTo(cx - rx, cy);
-    ctx.lineTo(cx + rx, cy);
-    ctx.moveTo(cx, cy - ry);
-    ctx.lineTo(cx, cy + ry);
-    ctx.stroke();
-
-    ctx.setLineDash([]);
-    ctx.fillStyle = palette.guideLine;
-    ctx.globalAlpha = 0.45;
-    const endpoints: Point[] = [
-      { x: cx - rx, y: cy },
-      { x: cx + rx, y: cy },
-      { x: cx, y: cy - ry },
-      { x: cx, y: cy + ry },
-    ];
-    for (const pt of endpoints) {
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, 4, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  ctx.restore();
-}
-
-/**
- * Draws a continuous smooth tapered comet ribbon scaled proportionally
- * with the optical field so there are zero discrete bead/dot artifacts.
- */
-function drawSmoothRibbonTrail(
-  ctx: CanvasRenderingContext2D,
-  samples: readonly TrailSample[],
-  color: string,
-  orbScale: number,
-) {
-  if (samples.length < 3) return;
-
-  const pts: Point[] = [];
-  for (let i = 0; i < samples.length; i++) {
-    const s = samples[i];
-    if (
-      pts.length === 0 ||
-      Math.hypot(s.x - pts[pts.length - 1].x, s.y - pts[pts.length - 1].y) >= 1.5
-    ) {
-      pts.push({ x: s.x, y: s.y });
-    }
-  }
-  const headSample = samples[samples.length - 1];
-  if (
-    pts.length > 0 &&
-    Math.hypot(
-      headSample.x - pts[pts.length - 1].x,
-      headSample.y - pts[pts.length - 1].y,
-    ) > 0.25
-  ) {
-    pts.push({ x: headSample.x, y: headSample.y });
-  }
-
-  const n = pts.length;
-  if (n < 3) return;
-
-  const tail = pts[0];
-  const head = pts[n - 1];
-  if (Math.hypot(head.x - tail.x, head.y - tail.y) < 3) return;
-
-  const leftEdge: Point[] = new Array(n);
-  const rightEdge: Point[] = new Array(n);
-
-  for (let i = 0; i < n; i++) {
-    const prev = pts[Math.max(0, i - 1)];
-    const next = pts[Math.min(n - 1, i + 1)];
-    const tx = next.x - prev.x;
-    const ty = next.y - prev.y;
-    const len = Math.hypot(tx, ty) || 1;
-    const nx = -ty / len;
-    const ny = tx / len;
-
-    const ratio = i / (n - 1);
-    const halfWidth = (0.5 + Math.pow(ratio, 1.35) * 11.2) * orbScale;
-
-    leftEdge[i] = { x: pts[i].x + nx * halfWidth, y: pts[i].y + ny * halfWidth };
-    rightEdge[i] = { x: pts[i].x - nx * halfWidth, y: pts[i].y - ny * halfWidth };
-  }
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(tail.x, tail.y);
-
-  for (let i = 1; i < n - 1; i++) {
-    const midX = (leftEdge[i].x + leftEdge[i + 1].x) * 0.5;
-    const midY = (leftEdge[i].y + leftEdge[i + 1].y) * 0.5;
-    ctx.quadraticCurveTo(leftEdge[i].x, leftEdge[i].y, midX, midY);
-  }
-  ctx.lineTo(leftEdge[n - 1].x, leftEdge[n - 1].y);
-
-  ctx.quadraticCurveTo(head.x, head.y, rightEdge[n - 1].x, rightEdge[n - 1].y);
-
-  for (let i = n - 2; i >= 1; i--) {
-    const midX = (rightEdge[i].x + rightEdge[i - 1].x) * 0.5;
-    const midY = (rightEdge[i].y + rightEdge[i - 1].y) * 0.5;
-    ctx.quadraticCurveTo(rightEdge[i].x, rightEdge[i].y, midX, midY);
-  }
-  ctx.lineTo(tail.x, tail.y);
-  ctx.closePath();
-
-  const grad = ctx.createLinearGradient(tail.x, tail.y, head.x, head.y);
-  grad.addColorStop(0, withAlpha(color, 0));
-  grad.addColorStop(0.45, withAlpha(color, 0.08));
-  grad.addColorStop(0.82, withAlpha(color, 0.21));
-  grad.addColorStop(1, withAlpha(color, 0.3));
-
-  ctx.fillStyle = grad;
-  ctx.fill();
-  ctx.restore();
-}
-
 export const PursuitExercise: React.FC<ExerciseProps> = ({
   durationSec,
   isPaused,
   theme,
   onCue,
   onComplete,
+  stageMode = 'active',
+  morphDurationMs = DEFAULT_MORPH_MS,
 }) => {
   const safeDuration = Math.max(1, durationSec);
 
   const [activePattern, setActivePattern] = useState<PursuitPattern>('infinity');
-  const [remainingSec, setRemainingSec] = useState<number>(Math.ceil(safeDuration));
-  const [hintHidden, setHintHidden] = useState<boolean>(false);
+  const [metrics, setMetrics] = useState<StageMetrics>(() =>
+    getStageMetrics(
+      typeof window !== 'undefined' ? window.innerWidth : 1280,
+      typeof window !== 'undefined' ? window.innerHeight : 800,
+    ),
+  );
 
+  // DOM refs for zero-React-rerender GPU-composited motion
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const guideSvgRef = useRef<SVGSVGElement | null>(null);
+  const guideRightRef = useRef<SVGPathElement | null>(null);
+  const guideLeftRef = useRef<SVGPathElement | null>(null);
+  const orbRef = useRef<HTMLDivElement | null>(null);
+  const orbRingRef = useRef<HTMLDivElement | null>(null);
+  const hintRef = useRef<HTMLDivElement | null>(null);
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const remainingTextRef = useRef<HTMLSpanElement | null>(null);
+  const edgeProgressRef = useRef<HTMLDivElement | null>(null);
   const edgeBarFillRef = useRef<HTMLDivElement | null>(null);
 
   const onCueRef = useRef(onCue);
@@ -498,85 +312,184 @@ export const PursuitExercise: React.FC<ExerciseProps> = ({
   const isPausedRef = useRef(isPaused);
   isPausedRef.current = isPaused;
 
-  const themeRef = useRef(theme);
-  themeRef.current = theme;
+  const stageModeRef = useRef<ExerciseStageMode>(stageMode);
+  const morphDurationSecRef = useRef<number>(
+    Math.max(0.25, morphDurationMs / 1000),
+  );
 
-  const paletteRef = useRef<PaletteTokens>(readPaletteFromElement(null, theme));
-  const sizeRef = useRef<{ width: number; height: number }>({
-    width: 1280,
-    height: 800,
-  });
-  const infinityLutRef = useRef<ArcLengthTable>(buildInfinityArcTable(1280, 800));
+  const metricsRef = useRef<StageMetrics>(metrics);
+  const infinityLutRef = useRef<ArcLengthTable>(buildInfinityArcTable(metrics));
+  const lobeLenRef = useRef<number>(buildInfinitySvgPaths(metrics).lobeLen);
 
-  // Timeline refs
+  // Monotonic wall-clock timelines (eliminates frame-delta jitter & occlusion drift)
+  const activeClockRef = useRef<ExerciseWallClock>(new ExerciseWallClock());
+  const patternClockRef = useRef<ExerciseWallClock>(new ExerciseWallClock());
+  const morphClockRef = useRef<ExerciseWallClock>(new ExerciseWallClock());
   const elapsedRef = useRef<number>(0);
-  const patternTimeRef = useRef<number>(0);
+  const introLaunchPatternTimeRef = useRef<number>(0);
+  const lastIntroFrameMsRef = useRef<number | null>(null);
   const patternRef = useRef<PursuitPattern>('infinity');
   const manualLockedRef = useRef<boolean>(false);
-  const lastFrameTimeRef = useRef<number | null>(null);
   const completedRef = useRef<boolean>(false);
   const hasFiredStartCueRef = useRef<boolean>(false);
   const hintHiddenRef = useRef<boolean>(false);
   const lastRemainingRef = useRef<number>(Math.ceil(safeDuration));
+  const lastEdgeUpdateMsRef = useRef<number>(0);
+  const guideFullyRevealedRef = useRef<boolean>(false);
 
-  // Smooth transition & ribbon trail refs
-  const currentPosRef = useRef<Point>({ x: 640, y: 400 });
+  // GPU orb transform, velocity & smooth tangential return refs
+  const currentPosRef = useRef<Point>({ x: metrics.cx, y: metrics.cy });
+  const currentScaleRef = useRef<number>(1);
+  const velocityRef = useRef<Point>({ x: 0, y: 0 });
+  const lastSampleMsRef = useRef<number | null>(null);
+  const outroStartPosRef = useRef<Point>({ x: metrics.cx, y: metrics.cy });
+  const outroControlPtRef = useRef<Point>({ x: metrics.cx, y: metrics.cy });
+  const outroStartScaleRef = useRef<number>(metrics.orbScale);
   const blendFromRef = useRef<Point | null>(null);
-  const blendElapsedRef = useRef<number>(0);
-  const blendDurationRef = useRef<number>(ENTRY_GLIDE_SEC);
-  const blendUseSmoothstepRef = useRef<boolean>(true);
-  const trailRef = useRef<TrailSample[]>([]);
+  const blendStartActiveSecRef = useRef<number>(0);
 
-  const renderCanvas = useCallback(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+  const applyOrbTransform = useCallback(
+    (pos: Point, scale: number, ringOpacity: number, ringScale = 1) => {
+      if (orbRef.current) {
+        // Pre-subtract half orb size (22px) so GPU executes a single translate3d + scale matrix
+        const tx = pos.x - 22;
+        const ty = pos.y - 22;
+        orbRef.current.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+      }
+      if (orbRingRef.current) {
+        orbRingRef.current.style.opacity = clamp(ringOpacity, 0, 1).toFixed(3);
+        orbRingRef.current.style.transform = `scale(${ringScale.toFixed(4)})`;
+      }
+    },
+    [],
+  );
 
-    const { width, height } = sizeRef.current;
-    if (width <= 0 || height <= 0) return;
+  const applyGuideReveal = useCallback((reveal: number) => {
+    const clamped = clamp(reveal, 0, 1);
+    const fullyRevealed = clamped >= 0.999;
+    if (fullyRevealed && guideFullyRevealedRef.current) {
+      return;
+    }
+    guideFullyRevealedRef.current = fullyRevealed;
 
-    const metrics = getStageMetrics(width, height);
-    const { orbScale } = metrics;
-    const palette = paletteRef.current;
-    ctx.clearRect(0, 0, width, height);
+    const len = lobeLenRef.current;
+    const dashArray = fullyRevealed ? '6 8' : `${len.toFixed(1)} ${len.toFixed(1)}`;
+    const dashOffset = fullyRevealed ? '0' : (len * (1 - clamped)).toFixed(2);
 
-    drawGuideTrajectory(ctx, patternRef.current, metrics, palette);
-    drawSmoothRibbonTrail(ctx, trailRef.current, palette.trail, orbScale);
-
-    // Crisp proportionally-scaled target orb with gentle breathing aura
-    const pos = currentPosRef.current;
-    const breath = 1 + Math.sin(elapsedRef.current * 2.0) * 0.055;
-
-    ctx.save();
-    ctx.fillStyle = palette.orbOuter;
-    ctx.globalAlpha = 0.15;
-    ctx.beginPath();
-    ctx.arc(pos.x, pos.y, 28 * orbScale * breath, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = palette.orbOuter;
-    ctx.globalAlpha = 0.3;
-    ctx.beginPath();
-    ctx.arc(pos.x, pos.y, 18 * orbScale, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = palette.orbCore;
-    ctx.globalAlpha = 0.96;
-    ctx.beginPath();
-    ctx.arc(pos.x, pos.y, 12.5 * orbScale, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = palette.orbCenterDot;
-    ctx.globalAlpha = 0.92;
-    ctx.beginPath();
-    ctx.arc(pos.x, pos.y, 3.4 * orbScale, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    if (guideRightRef.current) {
+      guideRightRef.current.setAttribute('stroke-dasharray', dashArray);
+      guideRightRef.current.setAttribute('stroke-dashoffset', dashOffset);
+    }
+    if (guideLeftRef.current) {
+      guideLeftRef.current.setAttribute('stroke-dasharray', dashArray);
+      guideLeftRef.current.setAttribute('stroke-dashoffset', dashOffset);
+    }
   }, []);
+
+  const applyChromeOpacity = useCallback(
+    (guideOp: number, dockOp: number, edgeOp: number, dockShiftY = 0) => {
+      if (guideSvgRef.current) {
+        guideSvgRef.current.style.opacity = clamp(guideOp, 0, 1).toFixed(3);
+      }
+      if (dockRef.current) {
+        dockRef.current.style.opacity = clamp(dockOp, 0, 1).toFixed(3);
+        dockRef.current.style.transform = `translate3d(-50%, ${dockShiftY.toFixed(2)}px, 0)`;
+        dockRef.current.style.pointerEvents = dockOp > 0.3 ? 'auto' : 'none';
+      }
+      if (edgeProgressRef.current) {
+        edgeProgressRef.current.style.opacity = (clamp(edgeOp, 0, 1) * 0.65).toFixed(3);
+      }
+    },
+    [],
+  );
+
+  // Sync stageMode transitions synchronously before paint (zero 1-frame flash)
+  useLayoutEffect(() => {
+    const prevMode = stageModeRef.current;
+    stageModeRef.current = stageMode;
+    morphDurationSecRef.current = Math.max(0.25, morphDurationMs / 1000);
+
+    if (stageMode === 'intro') {
+      activeClockRef.current.freeze();
+      patternClockRef.current.reset(0);
+      morphClockRef.current.reset(0);
+      introLaunchPatternTimeRef.current = 0;
+      lastIntroFrameMsRef.current = null;
+      guideFullyRevealedRef.current = false;
+      const m = metricsRef.current;
+      currentPosRef.current = { x: m.cx, y: m.cy };
+      currentScaleRef.current = 1;
+      velocityRef.current = { x: 0, y: 0 };
+      applyOrbTransform(currentPosRef.current, 1, 0, 0.72);
+      applyGuideReveal(0);
+      applyChromeOpacity(0, 0, 0, 8);
+      if (hintRef.current) {
+        hintRef.current.classList.add('is-hidden');
+      }
+    } else if (stageMode === 'outro' && prevMode !== 'outro') {
+      activeClockRef.current.freeze();
+      patternClockRef.current.freeze();
+      morphClockRef.current.reset(0);
+      guideFullyRevealedRef.current = false;
+      const m = metricsRef.current;
+      const p0 = { ...currentPosRef.current };
+      outroStartPosRef.current = p0;
+      outroStartScaleRef.current = currentScaleRef.current;
+      blendFromRef.current = null;
+
+      if (hintRef.current) {
+        hintRef.current.classList.add('is-hidden');
+      }
+
+      // Compute graceful tangential lead control point so orb curves smoothly home
+      const distToCenter = Math.hypot(m.cx - p0.x, m.cy - p0.y);
+      const vel = velocityRef.current;
+      const rawLeadX = vel.x * 0.32;
+      const rawLeadY = vel.y * 0.32;
+      const rawLeadLen = Math.hypot(rawLeadX, rawLeadY);
+      const maxLead = Math.min(distToCenter * 0.48, 180);
+      if (rawLeadLen > 1 && distToCenter > 4) {
+        const clampedLen = Math.min(rawLeadLen, maxLead);
+        const factor = clampedLen / rawLeadLen;
+        outroControlPtRef.current = {
+          x: p0.x + rawLeadX * factor,
+          y: p0.y + rawLeadY * factor,
+        };
+      } else {
+        outroControlPtRef.current = {
+          x: (p0.x + m.cx) * 0.5,
+          y: (p0.y + m.cy) * 0.5,
+        };
+      }
+    } else if (stageMode === 'active') {
+      morphClockRef.current.freeze();
+      // Carry forward exact patternTime reached at end of intro launch
+      patternClockRef.current.reset(introLaunchPatternTimeRef.current * 1000);
+      applyGuideReveal(1);
+      applyOrbTransform(
+        currentPosRef.current,
+        metricsRef.current.orbScale,
+        0.44,
+        1,
+      );
+      applyChromeOpacity(1, 0.86, 1, 0);
+      if (hintRef.current && !hintHiddenRef.current) {
+        hintRef.current.classList.remove('is-hidden');
+      }
+    }
+  }, [
+    stageMode,
+    morphDurationMs,
+    applyOrbTransform,
+    applyGuideReveal,
+    applyChromeOpacity,
+  ]);
 
   const switchPattern = useCallback(
     (nextPattern: PursuitPattern, manual: boolean, announce: boolean) => {
+      if (stageModeRef.current === 'outro') {
+        return;
+      }
       if (manual) {
         manualLockedRef.current = true;
       }
@@ -586,79 +499,72 @@ export const PursuitExercise: React.FC<ExerciseProps> = ({
       }
 
       blendFromRef.current = { ...currentPosRef.current };
-      blendElapsedRef.current = 0;
-      blendDurationRef.current = BLEND_DURATION_SEC;
-      blendUseSmoothstepRef.current = false;
+      blendStartActiveSecRef.current = elapsedRef.current;
       patternRef.current = nextPattern;
-      patternTimeRef.current = 0;
-      trailRef.current = trailRef.current.slice(-4);
+      patternClockRef.current.reset(0);
+      introLaunchPatternTimeRef.current = 0;
       setActivePattern(nextPattern);
 
-      if (announce) {
+      if (
+        announce &&
+        stageModeRef.current === 'active' &&
+        (manual || safeDuration - elapsedRef.current >= VOICE_TAIL_GUARD_SEC)
+      ) {
         onCueRef.current('move', PATTERN_SPECS[nextPattern].voiceText);
       }
 
       if (isPausedRef.current) {
-        const { width, height } = sizeRef.current;
         const pt = samplePatternPoint(
           nextPattern,
           0,
-          width,
-          height,
+          metricsRef.current,
           infinityLutRef.current,
         );
         currentPosRef.current = pt;
         blendFromRef.current = null;
-        blendElapsedRef.current = BLEND_DURATION_SEC;
-        trailRef.current = [{ x: pt.x, y: pt.y, t: elapsedRef.current }];
-        renderCanvas();
+        applyOrbTransform(pt, metricsRef.current.orbScale, 0.44, 1);
       }
     },
-    [renderCanvas],
+    [applyOrbTransform, safeDuration],
   );
-
-  // Refresh palette when theme changes
-  useEffect(() => {
-    const frameId = requestAnimationFrame(() => {
-      paletteRef.current = readPaletteFromElement(stageRef.current, theme);
-      renderCanvas();
-    });
-    return () => cancelAnimationFrame(frameId);
-  }, [theme, renderCanvas]);
 
   // Reset timeline when durationSec changes
   useEffect(() => {
     const dur = Math.max(1, durationSec);
+    const m = metricsRef.current;
+    activeClockRef.current.reset(0);
+    patternClockRef.current.reset(0);
+    morphClockRef.current.reset(0);
     elapsedRef.current = 0;
-    patternTimeRef.current = 0;
+    introLaunchPatternTimeRef.current = 0;
+    lastIntroFrameMsRef.current = null;
+    lastSampleMsRef.current = null;
     patternRef.current = 'infinity';
     manualLockedRef.current = false;
-    lastFrameTimeRef.current = null;
     completedRef.current = false;
     hasFiredStartCueRef.current = false;
     hintHiddenRef.current = false;
     lastRemainingRef.current = Math.ceil(dur);
-    const { width, height } = sizeRef.current;
-    const centerPt = { x: width / 2, y: height / 2 };
-    currentPosRef.current = centerPt;
-    blendFromRef.current = centerPt;
-    blendElapsedRef.current = 0;
-    blendDurationRef.current = ENTRY_GLIDE_SEC;
-    blendUseSmoothstepRef.current = true;
-    trailRef.current = [];
+    lastEdgeUpdateMsRef.current = 0;
+    currentPosRef.current = { x: m.cx, y: m.cy };
+    currentScaleRef.current = stageModeRef.current === 'intro' ? 1 : m.orbScale;
+    velocityRef.current = { x: 0, y: 0 };
+    blendFromRef.current = null;
     setActivePattern('infinity');
-    setHintHidden(false);
-    setRemainingSec(Math.ceil(dur));
+    if (remainingTextRef.current) {
+      remainingTextRef.current.textContent = `${Math.ceil(dur)}s`;
+    }
+    if (hintRef.current) {
+      hintRef.current.classList.toggle('is-hidden', stageModeRef.current !== 'active');
+    }
   }, [durationSec]);
 
-  // Full-viewport high-DPI canvas & arc-length LUT sizing via ResizeObserver
+  // Untransformed layout measurement via ResizeObserver
   useEffect(() => {
     const stage = stageRef.current;
-    const canvas = canvasRef.current;
-    if (!stage || !canvas) return;
+    if (!stage) return;
 
     const updateSize = () => {
-      // Read untransformed CSS layout box (clientWidth/clientHeight) so entering CSS scale transforms never shrink canvas buffer.
       const width = Math.max(
         240,
         Math.floor(stage.clientWidth || window.innerWidth),
@@ -667,192 +573,394 @@ export const PursuitExercise: React.FC<ExerciseProps> = ({
         240,
         Math.floor(stage.clientHeight || window.innerHeight),
       );
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
 
-      sizeRef.current = { width, height };
-      infinityLutRef.current = buildInfinityArcTable(width, height);
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
+      const nextMetrics = getStageMetrics(width, height);
+      metricsRef.current = nextMetrics;
+      infinityLutRef.current = buildInfinityArcTable(nextMetrics);
+      lobeLenRef.current = buildInfinitySvgPaths(nextMetrics).lobeLen;
+      guideFullyRevealedRef.current = false;
+      setMetrics(nextMetrics);
 
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      }
-
-      paletteRef.current = readPaletteFromElement(stage, themeRef.current);
-      if (elapsedRef.current <= 0.001) {
-        const centerPt = { x: width / 2, y: height / 2 };
+      if (stageModeRef.current === 'intro' && morphClockRef.current.sampleSec(false) < 0.05) {
+        const centerPt = { x: nextMetrics.cx, y: nextMetrics.cy };
         currentPosRef.current = centerPt;
-        blendFromRef.current = centerPt;
-        blendElapsedRef.current = 0;
-        blendDurationRef.current = ENTRY_GLIDE_SEC;
-        blendUseSmoothstepRef.current = true;
-        trailRef.current = [{ x: centerPt.x, y: centerPt.y, t: 0 }];
-      } else {
-        const targetPt = samplePatternPoint(
+        currentScaleRef.current = 1;
+        applyOrbTransform(centerPt, 1, 0, 0.72);
+        applyGuideReveal(0);
+      } else if (stageModeRef.current !== 'outro') {
+        const pt = samplePatternPoint(
           patternRef.current,
-          patternTimeRef.current,
-          width,
-          height,
+          patternClockRef.current.sampleSec(false),
+          nextMetrics,
           infinityLutRef.current,
         );
-        currentPosRef.current = targetPt;
-        trailRef.current = [{ x: targetPt.x, y: targetPt.y, t: elapsedRef.current }];
+        currentPosRef.current = pt;
+        currentScaleRef.current = nextMetrics.orbScale;
+        applyOrbTransform(pt, nextMetrics.orbScale, 0.44, 1);
+        applyGuideReveal(1);
       }
-      renderCanvas();
     };
 
     updateSize();
-
-    const observer = new ResizeObserver(() => {
-      updateSize();
-    });
+    const observer = new ResizeObserver(updateSize);
     observer.observe(stage);
+    return () => observer.disconnect();
+  }, [applyOrbTransform, applyGuideReveal]);
 
-    return () => {
-      observer.disconnect();
-    };
-  }, [renderCanvas]);
-
-  // 60+ FPS delta-time animation loop
+  // GPU-composited zero-rerender 60/120/144Hz loop + 250ms background heartbeat
   useEffect(() => {
     let rafId = 0;
-    const segmentSec = Math.max(8, safeDuration / PATTERN_ORDER.length);
+    const segmentSec = Math.max(10, safeDuration / PATTERN_ORDER.length);
 
-    const tick = (now: number) => {
-      if (completedRef.current) {
-        return;
-      }
+    const advanceActiveLogic = (nowMs: number): { elapsed: number; patternTime: number } => {
+      const running =
+        stageModeRef.current === 'active' &&
+        !isPausedRef.current &&
+        !completedRef.current;
 
-      if (isPausedRef.current) {
-        lastFrameTimeRef.current = null;
-        rafId = requestAnimationFrame(tick);
-        return;
-      }
-
-      if (lastFrameTimeRef.current === null) {
-        lastFrameTimeRef.current = now;
-      }
-
-      if (!hasFiredStartCueRef.current) {
+      if (running && !hasFiredStartCueRef.current) {
         hasFiredStartCueRef.current = true;
-        onCueRef.current('move', '开始眼球平滑追视，头部不动，双眼跟随圆点');
+        onCueRef.current('move', '轻缓跟随圆点');
       }
 
-      const dt = Math.min(Math.max((now - lastFrameTimeRef.current) / 1000, 0), 0.1);
-      lastFrameTimeRef.current = now;
+      const elapsed = Math.min(
+        safeDuration,
+        activeClockRef.current.sampleSec(running, nowMs),
+      );
+      const patternTime = patternClockRef.current.sampleSec(running, nowMs);
+      elapsedRef.current = elapsed;
 
-      elapsedRef.current += dt;
-      patternTimeRef.current += dt;
+      if (!running || completedRef.current) {
+        return { elapsed, patternTime };
+      }
 
-      if (!hintHiddenRef.current && elapsedRef.current >= HINT_FADE_SEC) {
+      if (!hintHiddenRef.current && elapsed >= HINT_FADE_SEC) {
         hintHiddenRef.current = true;
-        setHintHidden(true);
+        if (hintRef.current) {
+          hintRef.current.classList.add('is-hidden');
+        }
       }
 
-      if (elapsedRef.current >= safeDuration) {
-        elapsedRef.current = safeDuration;
+      if (elapsed >= safeDuration) {
         if (edgeBarFillRef.current) {
           edgeBarFillRef.current.style.transform = 'scaleX(1)';
         }
         if (lastRemainingRef.current !== 0) {
           lastRemainingRef.current = 0;
-          setRemainingSec(0);
+          if (remainingTextRef.current) {
+            remainingTextRef.current.textContent = '0s';
+          }
         }
-        renderCanvas();
         completedRef.current = true;
+        activeClockRef.current.freeze(nowMs);
+        patternClockRef.current.freeze(nowMs);
         onCompleteRef.current();
-        return;
+        return { elapsed: safeDuration, patternTime };
       }
 
       if (!manualLockedRef.current) {
         const segmentIndex =
-          Math.floor(elapsedRef.current / segmentSec) % PATTERN_ORDER.length;
+          Math.floor(elapsed / segmentSec) % PATTERN_ORDER.length;
         const desiredPattern = PATTERN_ORDER[segmentIndex];
         if (desiredPattern !== patternRef.current) {
           switchPattern(desiredPattern, false, true);
         }
       }
 
-      const { width, height } = sizeRef.current;
-      const rawTarget = samplePatternPoint(
-        patternRef.current,
-        patternTimeRef.current,
-        width,
-        height,
-        infinityLutRef.current,
-      );
-
-      let nextPos = rawTarget;
-      const blendDur = blendDurationRef.current;
-      if (blendFromRef.current && blendElapsedRef.current < blendDur) {
-        blendElapsedRef.current += dt;
-        const progress = blendElapsedRef.current / blendDur;
-        const alpha = blendUseSmoothstepRef.current
-          ? smoothstep(progress)
-          : easeInOutCubic(progress);
-        nextPos = {
-          x: blendFromRef.current.x + (rawTarget.x - blendFromRef.current.x) * alpha,
-          y: blendFromRef.current.y + (rawTarget.y - blendFromRef.current.y) * alpha,
-        };
-        if (blendElapsedRef.current >= blendDur) {
-          blendFromRef.current = null;
-        }
-      }
-
-      currentPosRef.current = nextPos;
-      if (dt > 0) {
-        const tNow = elapsedRef.current;
-        trailRef.current.push({ x: nextPos.x, y: nextPos.y, t: tNow });
-        const cutoff = tNow - TRAIL_WINDOW_SEC;
-        while (trailRef.current.length > 2 && trailRef.current[0].t < cutoff) {
-          trailRef.current.shift();
-        }
-      }
-
-      const overallProgress = clamp(elapsedRef.current / safeDuration, 0, 1);
-      if (edgeBarFillRef.current) {
-        edgeBarFillRef.current.style.transform = `scaleX(${overallProgress.toFixed(4)})`;
-      }
-
-      const nextRemaining = Math.max(0, Math.ceil(safeDuration - elapsedRef.current));
+      const nextRemaining = Math.max(0, Math.ceil(safeDuration - elapsed));
       if (lastRemainingRef.current !== nextRemaining) {
         lastRemainingRef.current = nextRemaining;
-        setRemainingSec(nextRemaining);
+        if (remainingTextRef.current) {
+          remainingTextRef.current.textContent = `${nextRemaining}s`;
+        }
       }
 
-      renderCanvas();
+      return { elapsed, patternTime: patternClockRef.current.sampleSec(running, nowMs) };
+    };
+
+    const tick = (now: number) => {
+      const mode = stageModeRef.current;
+      const m = metricsRef.current;
+      const morphDur = morphDurationSecRef.current;
+
+      // 1. INTRO: Center dot blooms focus ring -> figure-8 guide draws out symmetrically from center -> C1 smooth launch
+      if (mode === 'intro') {
+        activeClockRef.current.freeze(now);
+        const morphElapsed = morphClockRef.current.sampleSec(!isPausedRef.current, now);
+        const t = clamp(morphElapsed / morphDur, 0, 1);
+
+        const guideReveal = windowEase(t, 0.04, 0.58, easeFluidOut);
+        const guideOp = windowEase(t, 0.02, 0.34, easeFluidOut);
+        const dockT = windowEase(t, 0.28, 0.74, easeFluidOut);
+        const edgeOp = windowEase(t, 0.34, 0.78, easeFluidOut);
+        applyGuideReveal(guideReveal);
+        applyChromeOpacity(guideOp, dockT * 0.86, edgeOp, (1 - dockT) * 8);
+
+        const ringT = windowEase(t, 0.08, 0.48, easeFluidOut);
+        const ringScale = lerp(0.72, 1, ringT);
+        const scaleT = windowEase(t, 0.12, 0.6, easeSmoother);
+        const scale = lerp(1, m.orbScale, scaleT);
+
+        const dtIntro =
+          lastIntroFrameMsRef.current !== null && !isPausedRef.current
+            ? clamp((now - lastIntroFrameMsRef.current) / 1000, 0, 0.05)
+            : 0;
+        lastIntroFrameMsRef.current = now;
+
+        const launchRaw = remap01(t, 0.44, 1.0);
+        if (launchRaw > 0 && dtIntro > 0) {
+          const speedFactor = easeSineInOut(launchRaw);
+          introLaunchPatternTimeRef.current += dtIntro * speedFactor;
+        }
+
+        const prevPos = currentPosRef.current;
+        const pos = samplePatternPoint(
+          patternRef.current,
+          introLaunchPatternTimeRef.current,
+          m,
+          infinityLutRef.current,
+        );
+        if (dtIntro > 1e-4) {
+          velocityRef.current = {
+            x: (pos.x - prevPos.x) / dtIntro,
+            y: (pos.y - prevPos.y) / dtIntro,
+          };
+        }
+        currentPosRef.current = pos;
+        currentScaleRef.current = scale;
+        applyOrbTransform(pos, scale, ringT * 0.44, ringScale);
+
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+
+      // 2. OUTRO: Tangential curved deceleration back to exact (cx, cy) 24px dot while guide retracts
+      if (mode === 'outro') {
+        activeClockRef.current.freeze(now);
+        const morphElapsed = morphClockRef.current.sampleSec(!isPausedRef.current, now);
+        const t = clamp(morphElapsed / morphDur, 0, 1);
+
+        const glide = windowEase(t, 0.0, 0.9, easeSmoother);
+        const centerPt = { x: m.cx, y: m.cy };
+        const pos = evalQuadBezier(
+          outroStartPosRef.current,
+          outroControlPtRef.current,
+          centerPt,
+          glide,
+        );
+        const scale = lerp(outroStartScaleRef.current, 1, glide);
+        currentPosRef.current = pos;
+        currentScaleRef.current = scale;
+
+        const ringFade = 1 - windowEase(t, 0.14, 0.78, easeSmoother);
+        applyOrbTransform(pos, scale, ringFade * 0.44, lerp(0.74, 1, ringFade));
+
+        const guideReveal = 1 - windowEase(t, 0.18, 0.84, easeSmoother);
+        const guideOp = 1 - windowEase(t, 0.24, 0.86, easeSmoother);
+        const dockFade = 1 - windowEase(t, 0.0, 0.4, easeSmoother);
+        applyGuideReveal(guideReveal);
+        applyChromeOpacity(guideOp, dockFade * 0.86, dockFade, (1 - dockFade) * 6);
+
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+
+      // 3. ACTIVE TRAINING (wall-clock sampled: zero drift, zero React rerender)
+      const { elapsed, patternTime } = advanceActiveLogic(now);
+
+      if (!completedRef.current && !isPausedRef.current) {
+        const rawTarget = samplePatternPoint(
+          patternRef.current,
+          patternTime,
+          m,
+          infinityLutRef.current,
+        );
+
+        let nextPos = rawTarget;
+        if (blendFromRef.current) {
+          const blendElapsed = Math.max(0, elapsed - blendStartActiveSecRef.current);
+          if (blendElapsed < SWITCH_BLEND_SEC) {
+            const alpha = easeSmoother(blendElapsed / SWITCH_BLEND_SEC);
+            nextPos = {
+              x: lerp(blendFromRef.current.x, rawTarget.x, alpha),
+              y: lerp(blendFromRef.current.y, rawTarget.y, alpha),
+            };
+          } else {
+            blendFromRef.current = null;
+          }
+        }
+
+        const dtSample =
+          lastSampleMsRef.current !== null
+            ? clamp((now - lastSampleMsRef.current) / 1000, 0.001, 0.1)
+            : 0.016;
+        lastSampleMsRef.current = now;
+
+        const instVx = (nextPos.x - currentPosRef.current.x) / dtSample;
+        const instVy = (nextPos.y - currentPosRef.current.y) / dtSample;
+        velocityRef.current = {
+          x: lerp(velocityRef.current.x, instVx, 0.35),
+          y: lerp(velocityRef.current.y, instVy, 0.35),
+        };
+
+        currentPosRef.current = nextPos;
+        currentScaleRef.current = m.orbScale;
+        applyOrbTransform(nextPos, m.orbScale, 0.44, 1);
+
+        // Throttle 2px edge progress bar to ~15fps so GPU compositor dedicates bandwidth to the moving orb
+        if (edgeBarFillRef.current && now - lastEdgeUpdateMsRef.current >= 66) {
+          lastEdgeUpdateMsRef.current = now;
+          const overallProgress = clamp(elapsed / safeDuration, 0, 1);
+          edgeBarFillRef.current.style.transform = `scaleX(${overallProgress.toFixed(4)})`;
+        }
+      } else {
+        lastSampleMsRef.current = null;
+      }
+
       rafId = requestAnimationFrame(tick);
     };
+
+    const heartbeatId = window.setInterval(() => {
+      if (stageModeRef.current === 'active') {
+        advanceActiveLogic(performance.now());
+      }
+    }, 250);
 
     rafId = requestAnimationFrame(tick);
 
     return () => {
       cancelAnimationFrame(rafId);
-      lastFrameTimeRef.current = null;
+      window.clearInterval(heartbeatId);
     };
-  }, [safeDuration, renderCanvas, switchPattern]);
+  }, [
+    safeDuration,
+    switchPattern,
+    applyOrbTransform,
+    applyGuideReveal,
+    applyChromeOpacity,
+  ]);
+
+  const infinityPaths = useMemo(() => buildInfinitySvgPaths(metrics), [metrics]);
+  const circleRx = getCircleRx(metrics.rx, metrics.ry);
 
   return (
     <div
       ref={stageRef}
-      className="ta-fullscreen ta-optical-ambient"
+      className="ta-fullscreen"
       data-theme={theme}
+      aria-label="眼球平滑追视全屏训练区域"
     >
-      <canvas
-        ref={canvasRef}
-        className="ta-pursuit-canvas"
-        aria-label="眼球平滑追视全屏训练区域"
-      />
+      {/* Static 1:1 pixel-space SVG guide trajectory (zero full-screen SVG <mask> overhead) */}
+      <svg
+        ref={guideSvgRef}
+        className="ta-static-guide-svg"
+        width={metrics.width}
+        height={metrics.height}
+        viewBox={`0 0 ${metrics.width} ${metrics.height}`}
+        aria-hidden="true"
+      >
+        {/* Subtle center reference crosshair */}
+        <g stroke="var(--border-muted)" strokeWidth="1" opacity="0.45">
+          <line
+            x1={metrics.cx - 10}
+            y1={metrics.cy}
+            x2={metrics.cx + 10}
+            y2={metrics.cy}
+          />
+          <line
+            x1={metrics.cx}
+            y1={metrics.cy - 10}
+            x2={metrics.cx}
+            y2={metrics.cy + 10}
+          />
+        </g>
+
+        {activePattern === 'infinity' && (
+          <g
+            fill="none"
+            stroke="var(--border-strong)"
+            strokeOpacity="0.38"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          >
+            <path
+              ref={guideRightRef}
+              d={infinityPaths.rightLobe}
+              strokeDasharray="6 8"
+            />
+            <path
+              ref={guideLeftRef}
+              d={infinityPaths.leftLobe}
+              strokeDasharray="6 8"
+            />
+          </g>
+        )}
+
+        {activePattern === 'circle' && (
+          <ellipse
+            cx={metrics.cx}
+            cy={metrics.cy}
+            rx={circleRx}
+            ry={metrics.ry}
+            fill="none"
+            stroke="var(--border-strong)"
+            strokeOpacity="0.38"
+            strokeWidth="1.5"
+            strokeDasharray="6 8"
+            strokeLinecap="round"
+          />
+        )}
+
+        {activePattern === 'sweep' && (
+          <g>
+            <g
+              stroke="var(--border-strong)"
+              strokeOpacity="0.38"
+              strokeWidth="1.5"
+              strokeDasharray="6 8"
+              strokeLinecap="round"
+            >
+              <line
+                x1={metrics.cx - metrics.rx}
+                y1={metrics.cy}
+                x2={metrics.cx + metrics.rx}
+                y2={metrics.cy}
+              />
+              <line
+                x1={metrics.cx}
+                y1={metrics.cy - metrics.ry}
+                x2={metrics.cx}
+                y2={metrics.cy + metrics.ry}
+              />
+            </g>
+            <g fill="var(--border-strong)" opacity="0.45">
+              <circle cx={metrics.cx - metrics.rx} cy={metrics.cy} r="4" />
+              <circle cx={metrics.cx + metrics.rx} cy={metrics.cy} r="4" />
+              <circle cx={metrics.cx} cy={metrics.cy - metrics.ry} r="4" />
+              <circle cx={metrics.cx} cy={metrics.cy + metrics.ry} r="4" />
+            </g>
+          </g>
+        )}
+      </svg>
+
+      {/* GPU-composited crisp moving orb (exact 24px Canonical Focal Dot) */}
+      <div ref={orbRef} className="ta-pursuit-orb" aria-hidden="true">
+        <div className="ta-focal-halo" />
+        <div ref={orbRingRef} className="ta-focal-ring" />
+        <div className="ta-focal-core">
+          <div className="ta-focal-pinpoint" />
+        </div>
+      </div>
 
       <div
-        className={`ta-fade-hint ${hintHidden ? 'is-hidden' : ''}`}
-        aria-hidden={hintHidden}
+        ref={hintRef}
+        className={`ta-fade-hint${stageMode !== 'active' ? ' is-hidden' : ''}`}
+        aria-hidden="true"
       >
         头部不动，眼球跟随圆点
       </div>
 
-      <div className="ta-pursuit-dock">
+      <div ref={dockRef} className="ta-pursuit-dock">
         <div
           className="ta-pattern-pills"
           role="group"
@@ -872,10 +980,12 @@ export const PursuitExercise: React.FC<ExerciseProps> = ({
         </div>
 
         <span className="ta-dock-divider" aria-hidden="true" />
-        <span className="ta-dock-time tabular-nums">{remainingSec}s</span>
+        <span ref={remainingTextRef} className="ta-dock-time tabular-nums">
+          {Math.ceil(safeDuration)}s
+        </span>
       </div>
 
-      <div className="ta-edge-progress" aria-hidden="true">
+      <div ref={edgeProgressRef} className="ta-edge-progress" aria-hidden="true">
         <div ref={edgeBarFillRef} className="ta-edge-progress-fill" />
       </div>
     </div>

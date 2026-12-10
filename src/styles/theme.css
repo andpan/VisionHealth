@@ -207,17 +207,6 @@ button {
 }
 
 /* ============================================================================
- * Layout Containers
- * ============================================================================ */
-
-.app-container {
-  width: 100%;
-  max-width: 1120px;
-  margin: 0 auto;
-  padding: var(--space-6) var(--space-5) var(--space-10);
-}
-
-/* ============================================================================
  * Card Primitives
  * ============================================================================ */
 
@@ -237,16 +226,6 @@ button {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-muted);
   border-radius: var(--radius-lg);
-}
-
-.card-interactive:hover {
-  border-color: var(--teal);
-  box-shadow: var(--shadow-md);
-}
-
-.card-selected {
-  border-color: var(--accent);
-  background-color: var(--highlight);
 }
 
 /* ============================================================================
@@ -509,50 +488,6 @@ button {
   padding: var(--space-4) var(--space-6);
   border-top: 1px solid var(--border-muted);
   background-color: var(--bg-surface);
-}
-
-/* ============================================================================
- * Exercise Stage & Ultra-Low-Luminance Eyes-Closed Rest
- * ============================================================================ */
-
-.exercise-stage {
-  position: relative;
-  width: 100%;
-  min-height: 440px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-xl);
-  background-color: var(--bg-card);
-  border: 1px solid var(--border-muted);
-  overflow: hidden;
-  transition:
-    background-color 1.1s var(--ease-calm),
-    border-color 1.1s var(--ease-calm),
-    color 1.1s var(--ease-calm);
-}
-
-.exercise-stage-dimmed {
-  background-color: #161816 !important;
-  border-color: #26312C !important;
-  color: #4E665C !important;
-  --text-primary: #4E665C;
-  --text-secondary: #4E665C;
-  --text-muted: #3D5149;
-  --accent: #4E665C;
-  --target-primary: #4E665C;
-  --target-glow: rgba(78, 102, 92, 0.14);
-  --border-muted: #26312C;
-  transition:
-    background-color 1.4s ease,
-    border-color 1.4s ease,
-    color 1.4s ease;
-}
-
-.exercise-stage-dimmed .dimmed-ring {
-  border-color: #4E665C;
-  color: #4E665C;
 }
 
 /* ============================================================================

@@ -11,15 +11,49 @@ interface ToneStep {
 }
 
 const DEFAULT_VOICE_TEXT: Record<AudioCueType, string> = {
-  close: '轻轻闭眼',
-  squeeze: '轻夹一下',
-  open: '缓慢睁眼',
-  far: '看向远处',
-  near: '回到屏幕',
-  move: '跟随切换',
+  close: '轻闭双眼',
+  squeeze: '轻轻挤眼',
+  open: '缓缓睁眼',
+  far: '请看远处放松',
+  near: '回看屏幕圆点',
+  move: '跟随圆点',
   tick: '',
-  complete: '本轮护眼训练已完成',
+  complete: '训练完成，请缓缓睁眼',
 };
+
+const BREATH_START_INHALE_PATTERN: ToneStep[] = [
+  {
+    frequency: 312,
+    offsetSec: 0,
+    durationSec: 0.28,
+    gain: 0.085,
+    type: 'sine',
+  },
+  {
+    frequency: 368,
+    offsetSec: 0.14,
+    durationSec: 0.36,
+    gain: 0.075,
+    type: 'sine',
+  },
+];
+
+const BREATH_START_EXHALE_PATTERN: ToneStep[] = [
+  {
+    frequency: 352,
+    offsetSec: 0,
+    durationSec: 0.28,
+    gain: 0.085,
+    type: 'sine',
+  },
+  {
+    frequency: 278,
+    offsetSec: 0.15,
+    durationSec: 0.42,
+    gain: 0.075,
+    type: 'sine',
+  },
+];
 
 /**
  * All frequencies stay strictly inside the warm, low-fatigue 260-520Hz range.
@@ -184,6 +218,8 @@ type WebkitWindow = Window & {
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private pendingSpeechTimer: number | null = null;
+  private lastCompleteSpeechAt = 0;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') {
@@ -237,14 +273,88 @@ export class SoundEngine {
       return;
     }
 
-    // Voice mode: pair a subtle soft chime with zh-CN Web Speech synthesis
+    // Voice mode: speak immediately (0ms delay) with calm pacing so voice aligns strictly
+    // with on-screen motion & countdowns without a rushed mechanical lead beep.
     const spoken = voiceText !== undefined ? voiceText : DEFAULT_VOICE_TEXT[cue];
     if (spoken.trim().length > 0) {
-      this.schedulePattern(pattern, 0.45);
-      this.speak(spoken);
+      if (cue === 'complete') {
+        this.lastCompleteSpeechAt = Date.now();
+        this.schedulePattern(pattern, 0.35);
+        this.scheduleSpeak(spoken, 120);
+      } else {
+        this.speak(spoken);
+      }
     } else {
-      this.schedulePattern(pattern, 0.8);
+      this.schedulePattern(pattern, 0.72);
     }
+  }
+
+  /**
+   * Calm spoken transition announcement during focusing / bridging animations.
+   */
+  speakAnnouncement(mode: AudioMode, text: string): void {
+    if (mode !== 'voice' || text.trim().length === 0) {
+      return;
+    }
+    this.speak(text);
+  }
+
+  /**
+   * Gentle eyes-closed breathing cadence cue (4-6 parasympathetic rhythm).
+   * Sub-beats play ultra-soft warm woodblock/waterdrop tones WITHOUT interrupting any
+   * trailing speech, keeping audio strictly locked to the visual countdown & breath ring.
+   */
+  playBreathBeat(
+    mode: AudioMode,
+    phase: 'inhale' | 'exhale',
+    frequencyHz: number,
+    isPhaseStart: boolean,
+    voiceText?: string,
+  ): void {
+    if (mode === 'mute') {
+      return;
+    }
+
+    if (isPhaseStart) {
+      if (mode === 'voice' && voiceText && voiceText.trim().length > 0) {
+        // Ultra-soft grounding drop + immediate calm voice on beat 1
+        this.schedulePattern(
+          [
+            {
+              frequency: frequencyHz,
+              offsetSec: 0,
+              durationSec: 0.14,
+              gain: 0.032,
+              type: 'sine',
+            },
+          ],
+          1,
+        );
+        this.speak(voiceText);
+      } else {
+        this.schedulePattern(
+          phase === 'inhale'
+            ? BREATH_START_INHALE_PATTERN
+            : BREATH_START_EXHALE_PATTERN,
+          1,
+        );
+      }
+      return;
+    }
+
+    // Soft rhythmic waterdrop pulse for beats 2..N (never cancels speech)
+    this.schedulePattern(
+      [
+        {
+          frequency: frequencyHz,
+          offsetSec: 0,
+          durationSec: 0.13,
+          gain: mode === 'voice' ? 0.048 : 0.06,
+          type: 'sine',
+        },
+      ],
+      1,
+    );
   }
 
   playReminderChime(mode: AudioMode): void {
@@ -252,14 +362,21 @@ export class SoundEngine {
       return;
     }
     if (mode === 'voice') {
-      this.schedulePattern(REMINDER_PATTERN, 0.55);
-      this.speak('护眼时间到了，让眼睛休息一下吧');
+      this.schedulePattern(REMINDER_PATTERN, 0.4);
+      this.scheduleSpeak('护眼时间到了', 160);
       return;
     }
     this.schedulePattern(REMINDER_PATTERN, 1);
   }
 
-  stopSpeech(): void {
+  stopSpeech(preserveRecentComplete = false): void {
+    if (preserveRecentComplete && Date.now() - this.lastCompleteSpeechAt < 2200) {
+      return;
+    }
+    if (this.pendingSpeechTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.pendingSpeechTimer);
+      this.pendingSpeechTimer = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -355,19 +472,35 @@ export class SoundEngine {
     }
   }
 
+  private scheduleSpeak(text: string, delayMs: number): void {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return;
+    }
+    if (this.pendingSpeechTimer !== null) {
+      window.clearTimeout(this.pendingSpeechTimer);
+      this.pendingSpeechTimer = null;
+    }
+    this.pendingSpeechTimer = window.setTimeout(() => {
+      this.pendingSpeechTimer = null;
+      this.speak(text);
+    }, Math.max(0, delayMs));
+  }
+
   private speak(text: string): void {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       return;
     }
     try {
       const synth = window.speechSynthesis;
-      synth.cancel();
+      if (synth.speaking || synth.pending) {
+        synth.cancel();
+      }
 
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = 'zh-CN';
-      utterance.rate = 0.94;
-      utterance.pitch = 1.0;
-      utterance.volume = 0.85;
+      utterance.rate = 0.86;
+      utterance.pitch = 0.96;
+      utterance.volume = 0.82;
 
       const voices = synth.getVoices();
       const zhVoice =

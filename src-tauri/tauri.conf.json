@@ -1,0 +1,57 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "VisionHealth",
+  "version": "0.1.0",
+  "identifier": "com.visionhealth.desktop",
+  "build": {
+    "beforeDevCommand": "pnpm run dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "pnpm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "macOSPrivateApi": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "舒目 VisionHealth",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 640,
+        "center": true,
+        "resizable": true,
+        "fullscreen": false,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "category": "HealthcareAndFitness",
+    "publisher": "VisionHealth",
+    "copyright": "Copyright (c) 2026 VisionHealth Contributors",
+    "license": "MIT",
+    "homepage": "https://github.com/andpan/VisionHealth",
+    "shortDescription": "面向久坐屏幕办公人群的工位视觉缓解与温和护眼提醒工具",
+    "longDescription": "舒目 VisionHealth 是一款零后端、纯本地存储的护眼桌面工具，内置六大科学视觉训练模块、多方案编排、系统托盘常驻、独立无边框透明悬浮提醒窗、离席自动重置与全屏/演示智能勿扰。",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false,
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico"
+      }
+    }
+  }
+}

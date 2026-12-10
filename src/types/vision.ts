@@ -39,12 +39,22 @@ export interface ExerciseMeta {
   isAdvanced?: boolean;
 }
 
+export type ExerciseStageMode = 'intro' | 'active' | 'outro';
+
 export interface ExerciseProps {
   durationSec: number;
   isPaused: boolean;
   theme: ThemeMode;
   onCue: (cue: AudioCueType, voiceText?: string) => void;
+  onBreathBeat?: (
+    phase: 'inhale' | 'exhale',
+    frequencyHz: number,
+    isPhaseStart: boolean,
+    voiceText?: string,
+  ) => void;
   onComplete: () => void;
+  stageMode?: ExerciseStageMode;
+  morphDurationMs?: number;
 }
 
 export interface PlanStep {
@@ -62,12 +72,54 @@ export interface VisionPlan {
   isPreset?: boolean;
 }
 
+export type IdleThresholdMinutes = 3 | 5 | 10 | 15;
+
+export interface DesktopSettings {
+  closeToTray: boolean;
+  idleResetEnabled: boolean;
+  idleThresholdMinutes: IdleThresholdMinutes;
+  dndAutoDeferEnabled: boolean;
+  manualDnd: boolean;
+  gentlePopupOnReminder: boolean;
+}
+
+export interface ReminderWindowPayload {
+  plans: VisionPlan[];
+  activePlanId: string;
+  theme: ThemeMode;
+  revision?: number;
+  isPreview?: boolean;
+}
+
+export interface ScreenRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface TrainingLaunchOrigin {
+  buttonRect: ScreenRect;
+  cardRect?: ScreenRect;
+  buttonLabel?: string;
+  source: 'reminder' | 'button';
+}
+
+export type ReminderWindowAction =
+  | { type: 'start'; planId: string; launchOrigin?: TrainingLaunchOrigin }
+  | { type: 'snooze' }
+  | { type: 'skip' }
+  | { type: 'dismiss' };
+
 export interface AppSettings {
   activePlanId: string;
   plans: VisionPlan[];
   theme: ThemeMode;
   audioMode: AudioMode;
   exerciseDurations: Record<ExerciseId, number>;
+  transitionDurationSec: number;
+  desktop: DesktopSettings;
+  presetVersion?: number;
 }
 
 export interface SessionRecord {

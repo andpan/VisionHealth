@@ -1,7 +1,7 @@
 /* ============================================================================
  * VisionHealth — Trainers A Full-Bleed Immersive Styles
  * Exercises: BlinkExercise, PursuitExercise, SaccadeExercise
- * Strict 1:1 aspect-ratio integrity & ergonomic centered Optical Field (1080p-4K).
+ * GPU-composited crisp targets, static SVG guides, & Canonical 24px Focal Dot.
  * Strictly ophthalmic CSS tokens from src/styles/theme.css (no #FFFFFF/#000000).
  * ============================================================================ */
 
@@ -24,6 +24,61 @@
   );
 }
 
+/* ============================================================================
+ * Canonical Center Focal Dot (matches ExercisePlayer & trainers-b to the pixel)
+ * Core: 24px var(--accent) | Pinpoint: 6px var(--accent-text) | Halo: 44px var(--target-glow)
+ * ============================================================================ */
+
+.ta-focal-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate3d(-50%, -50%, 0);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 9;
+  will-change: transform, opacity;
+}
+
+.ta-focal-halo {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background-color: var(--target-glow);
+}
+
+.ta-focal-ring {
+  position: absolute;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1.5px solid var(--target-primary);
+  opacity: 0;
+  will-change: opacity;
+}
+
+.ta-focal-core {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background-color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ta-focal-pinpoint {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--accent-text);
+}
+
 /* Whisper-quiet opening hint (auto-fades after 4s, zero layout footprint) */
 .ta-fade-hint {
   position: absolute;
@@ -38,7 +93,7 @@
   white-space: nowrap;
   pointer-events: none;
   opacity: 0.86;
-  transition: opacity 720ms cubic-bezier(0.4, 0, 0.2, 1);
+  transition: opacity 640ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .ta-fade-hint.is-hidden {
@@ -61,6 +116,7 @@
   color: var(--text-muted);
   white-space: nowrap;
   pointer-events: none;
+  will-change: opacity;
 }
 
 .ta-bottom-meta strong {
@@ -84,6 +140,7 @@
   opacity: 0.65;
   pointer-events: none;
   overflow: hidden;
+  will-change: opacity;
 }
 
 .ta-edge-progress-fill {
@@ -96,7 +153,7 @@
 }
 
 /* ============================================================================
- * 1. BlinkExercise (解剖学自然眨眼 · 严格 1:1 比例精确居中 50vw/50vh)
+ * 1. BlinkExercise (解剖学自然眨眼 · 中心圆点柔和收放)
  * ============================================================================ */
 
 .ta-blink-root {
@@ -107,12 +164,13 @@
   position: absolute;
   top: 50%;
   left: 50%;
-  transform: translate(-50%, -50%);
+  transform: translate3d(-50%, -50%, 0);
   width: clamp(280px, 40vmin, 430px);
   height: clamp(280px, 40vmin, 430px);
   display: flex;
   align-items: center;
   justify-content: center;
+  will-change: transform, opacity;
 }
 
 .ta-blink-svg {
@@ -132,6 +190,7 @@
   gap: var(--space-3);
   text-align: center;
   white-space: nowrap;
+  will-change: opacity;
 }
 
 /* Stacked grid cell for silky opacity cross-fade with zero layout shift */
@@ -179,15 +238,34 @@
 }
 
 /* ============================================================================
- * 2. PursuitExercise (恒定弧长等速追视 · 人因中心视野缩放)
+ * 2. PursuitExercise (GPU 合成零重绘追视 · 静态 SVG 轨迹 · 零残影)
  * ============================================================================ */
 
-.ta-pursuit-canvas {
+.ta-static-guide-svg {
   position: absolute;
   inset: 0;
   display: block;
   width: 100%;
   height: 100%;
+  pointer-events: none;
+  z-index: 3;
+  contain: layout style paint;
+}
+
+.ta-pursuit-orb {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 7;
+  transform-origin: center;
+  contain: layout style paint;
+  will-change: transform;
 }
 
 .ta-pursuit-dock {
@@ -205,6 +283,7 @@
   border: 1px solid var(--border-muted);
   box-shadow: var(--shadow-sm);
   opacity: 0.86;
+  will-change: opacity;
   transition: opacity 260ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
@@ -259,17 +338,8 @@
 }
 
 /* ============================================================================
- * 3. SaccadeExercise (高DPI像素级导引线 · 人因中心视场 · 1:1 常驻锚点)
+ * 3. SaccadeExercise (静态 SVG 导引线 · GPU 合成引导圆点 · 1:1 常驻锚点)
  * ============================================================================ */
-
-.ta-saccade-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 4;
-}
 
 .ta-saccade-center-cross {
   position: absolute;
@@ -283,7 +353,8 @@
   justify-content: center;
   pointer-events: none;
   opacity: 0.5;
-  z-index: 5;
+  z-index: 4;
+  will-change: opacity;
 }
 
 .ta-saccade-center-cross svg {
@@ -293,7 +364,8 @@
 
 .ta-saccade-anchor {
   position: absolute;
-  transform: translate(-50%, -50%);
+  left: 0;
+  top: 0;
   width: clamp(68px, 6.4vmin, 92px);
   height: clamp(68px, 6.4vmin, 92px);
   display: flex;
@@ -301,12 +373,27 @@
   justify-content: center;
   pointer-events: none;
   z-index: 6;
+  will-change: transform, opacity;
 }
 
 .ta-saccade-anchor svg {
   width: 100%;
   height: 100%;
   overflow: visible;
+}
+
+.ta-saccade-glider {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 8;
+  will-change: transform, opacity;
 }
 
 /* Permanently mounted idle vs active SVG layers with smooth ease-in-out bloom */
@@ -316,8 +403,8 @@
   opacity: 1;
   transform: scale(1);
   transition:
-    opacity 320ms ease-in-out,
-    transform 320ms cubic-bezier(0.4, 0, 0.2, 1);
+    opacity 300ms ease-in-out,
+    transform 300ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .ta-saccade-anchor.is-active .ta-saccade-idle-layer {
@@ -331,8 +418,8 @@
   opacity: 0;
   transform: scale(0.76);
   transition:
-    opacity 320ms ease-in-out,
-    transform 320ms cubic-bezier(0.4, 0, 0.2, 1);
+    opacity 300ms ease-in-out,
+    transform 300ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .ta-saccade-anchor.is-active .ta-saccade-active-layer {
@@ -342,7 +429,7 @@
 
 .ta-saccade-pulse-layer {
   opacity: 0;
-  transition: opacity 280ms ease-in-out;
+  transition: opacity 260ms ease-in-out;
 }
 
 .ta-saccade-anchor.is-active .ta-saccade-pulse-layer {

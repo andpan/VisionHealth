@@ -1,0 +1,66 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build & Draft Windows NSIS Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify frontend & Rust tests before bundling
+        run: |
+          pnpm run typecheck
+          pnpm run build
+          pnpm run rust:test
+
+      - name: Build Windows NSIS installer and create GitHub Release draft
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: 'VisionHealth v__VERSION__'
+          releaseBody: |
+            ## 舒目 VisionHealth v__VERSION__
+
+            面向久坐屏幕办公人群的工位视觉缓解与温和定时护眼提醒工具。
+
+            ### 下载与安装（Windows x64）
+            - 下载下方 `VisionHealth___VERSION___x64-setup.exe`（简体中文当前用户安装包，免管理员权限），双击安装即可使用。
+
+            完整更新日志请参见 [CHANGELOG.md](https://github.com/andpan/VisionHealth/blob/master/CHANGELOG.md)。
+          releaseDraft: true
+          prerelease: false
+          args: --bundles nsis
