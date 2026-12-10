@@ -135,7 +135,7 @@ jobs:
   build-macos:
     name: Build & Upload (macOS Apple Silicon + Intel DMG)
     needs: create-release
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
