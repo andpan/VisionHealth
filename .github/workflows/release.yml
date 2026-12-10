@@ -85,30 +85,10 @@ jobs:
           echo "Resolved draft release_id=${RELEASE_ID}"
           echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
 
-  build-and-upload:
-    name: Build & Upload (${{ matrix.label }})
+  build-windows:
+    name: Build & Upload (Windows x64 NSIS)
     needs: create-release
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: Windows x64 (NSIS)
-            platform: windows-x64
-            os: windows-latest
-            rust_target: ''
-            tauri_args: '--bundles nsis'
-          - label: macOS Apple Silicon (DMG)
-            platform: macos-aarch64
-            os: macos-latest
-            rust_target: aarch64-apple-darwin
-            tauri_args: '--target aarch64-apple-darwin --bundles dmg'
-          - label: macOS Intel x64 (DMG)
-            platform: macos-x64
-            os: macos-latest
-            rust_target: x86_64-apple-darwin
-            tauri_args: '--target x86_64-apple-darwin --bundles dmg'
-
+    runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -126,14 +106,12 @@ jobs:
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_target }}
 
       - name: Cache Cargo dependencies
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          key: release-${{ matrix.platform }}
+          key: release-windows-x64
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -144,7 +122,7 @@ jobs:
           pnpm run build
           pnpm run rust:test
 
-      - name: Build installer and upload to draft GitHub Release
+      - name: Build Windows NSIS installer and upload to draft GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -152,22 +130,82 @@ jobs:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           releaseDraft: true
           prerelease: false
-          args: ${{ matrix.tauri_args }}
+          args: --bundles nsis
 
-      - name: Verify macOS localized bundle contents
-        if: runner.os == 'macOS'
+  build-macos:
+    name: Build & Upload (macOS Apple Silicon + Intel DMG)
+    needs: create-release
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable (Apple Silicon + Intel)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: release-macos-dual
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify frontend & Rust tests before bundling
         run: |
-          APP_DIR="src-tauri/target/${{ matrix.rust_target }}/release/bundle/macos/VisionHealth.app"
-          test -f "${APP_DIR}/Contents/Info.plist"
-          grep -q "LSHasLocalizedDisplayName" "${APP_DIR}/Contents/Info.plist"
-          test -f "${APP_DIR}/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
-          test -f "${APP_DIR}/Contents/Resources/zh-Hant.lproj/InfoPlist.strings"
-          test -f "${APP_DIR}/Contents/Resources/en.lproj/InfoPlist.strings"
-          grep -q "舒目" "${APP_DIR}/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
+          pnpm run typecheck
+          pnpm run build
+          pnpm run rust:test
+
+      - name: Build macOS Apple Silicon (aarch64) DMG and upload
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          releaseDraft: true
+          prerelease: false
+          args: --target aarch64-apple-darwin --bundles dmg
+
+      - name: Build macOS Intel (x64) DMG and upload
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          releaseDraft: true
+          prerelease: false
+          args: --target x86_64-apple-darwin --bundles dmg
+
+      - name: Verify macOS localized bundle contents (both architectures)
+        run: |
+          for TARGET in aarch64-apple-darwin x86_64-apple-darwin; do
+            APP_DIR="src-tauri/target/${TARGET}/release/bundle/macos/VisionHealth.app"
+            test -f "${APP_DIR}/Contents/Info.plist"
+            grep -q "LSHasLocalizedDisplayName" "${APP_DIR}/Contents/Info.plist"
+            test -f "${APP_DIR}/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
+            test -f "${APP_DIR}/Contents/Resources/zh-Hant.lproj/InfoPlist.strings"
+            test -f "${APP_DIR}/Contents/Resources/en.lproj/InfoPlist.strings"
+            grep -q "舒目" "${APP_DIR}/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
+          done
 
   publish-release:
     name: Publish GitHub Release
-    needs: [create-release, build-and-upload]
+    needs: [create-release, build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
       - name: Publish release after all platform installers succeed
