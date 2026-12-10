@@ -60,23 +60,29 @@ jobs:
             fs.writeFileSync("release_body.md", body + "\n", "utf8");
           ' "${VERSION}"
 
-          EXISTING_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n 1 || true)
+          EXISTING_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --jq ".[] | select(.tag_name == \"${TAG}\" or .name == \"舒目 VisionHealth v${VERSION}\") | .id" | head -n 1 || true)
           if [ -n "${EXISTING_ID}" ]; then
             echo "Reusing existing release id=${EXISTING_ID} for ${TAG}"
-            gh release edit "${TAG}" --title "舒目 VisionHealth v${VERSION}" --notes-file release_body.md --draft
-            RELEASE_ID="${EXISTING_ID}"
+            RELEASE_ID=$(gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${EXISTING_ID}" \
+              -f tag_name="${TAG}" \
+              -f name="舒目 VisionHealth v${VERSION}" \
+              -F body=@release_body.md \
+              -F draft=true \
+              --jq '.id')
           else
-            gh release create "${TAG}" \
-              --title "舒目 VisionHealth v${VERSION}" \
-              --notes-file release_body.md \
-              --draft
-            RELEASE_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n 1)
+            RELEASE_ID=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/releases" \
+              -f tag_name="${TAG}" \
+              -f name="舒目 VisionHealth v${VERSION}" \
+              -F body=@release_body.md \
+              -F draft=true \
+              --jq '.id')
           fi
 
           if [ -z "${RELEASE_ID}" ]; then
             echo "Failed to resolve release_id for ${TAG}"
             exit 1
           fi
+          echo "Resolved draft release_id=${RELEASE_ID}"
           echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
 
   build-and-upload:
@@ -168,4 +174,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release edit "${{ needs.create-release.outputs.tag_name }}" --draft=false
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${{ needs.create-release.outputs.release_id }}" \
+            -f tag_name="${{ needs.create-release.outputs.tag_name }}" \
+            -F draft=false \
+            --jq '.html_url'
